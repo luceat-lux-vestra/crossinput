@@ -1045,6 +1045,19 @@ def check_runner_policy(root, workflows, policy, findings):
                     java_valid = False
             elif calls:
                 java_valid = False
+        # Real build producers must verify the selected runtime separately
+        # from the product classfile target, without a static override.
+        for filename, job_id in (("ci.yml", "android-helper"),
+                                 ("codeql.yml", "analyze"),
+                                 ("android-cache-seed.yml", "seed")):
+            job = (workflows.get(filename, {}).get("jobs") or {}).get(job_id, {})
+            checks = [step for step in steps_of(job)
+                      if step.get("name") == "Verify Java LTS / Android 17 toolchain"]
+            if (len(checks) != 1 or
+                    (checks[0].get("env") or {}).get("JAVA_LTS_MAJOR") != selector
+                    or checks[0].get("run") not in (
+                        "scripts/check-android-toolchain.sh", "bash scripts/check-android-toolchain.sh")):
+                java_valid = False
         metadata = owners["java-lts-metadata-runner"]
         if (not java_valid or java_paths == {resolver}
                 or set(java_owner["source_paths"]) != java_paths
