@@ -409,6 +409,11 @@ def main():
          lambda root: edit(workflow(root, "android-cache-seed.yml"),
                            "    permissions: {}\n", "    permissions:\n      contents: read\n"),
          "JAVA_LIFECYCLE")
+    case("Java runtime evidence must compare with resolved LTS",
+         lambda root: edit(workflow(root, "android-cache-seed.yml"),
+                           "          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}\n",
+                           "          JAVA_LTS_MAJOR: '25'\n"),
+         "JAVA_LIFECYCLE")
     case("consumer floor requires concrete compatibility classification",
          lambda root: edit(os.path.join(root, ".github", "dependency-update-policy.json"),
                            '"constraint": "COMPATIBILITY"', '"constraint": "EVIDENCE"'),
@@ -674,9 +679,9 @@ def main():
 
     case("CodeQL PR classifier job must stay retired",
          lambda root: edit(workflow(root, "codeql.yml"),
-                           "jobs:\n  scan-guard:",
-                           f"jobs:\n  scope:\n    runs-on: {linux_arm64_runner(root)}\n"
-                           "    steps:\n      - run: echo obsolete\n  scan-guard:"),
+                           "  scan-guard:\n",
+                           f"  scope:\n    runs-on: {linux_arm64_runner(root)}\n"
+                           "    steps:\n      - run: echo obsolete\n  scan-guard:\n"),
          "CODEQL_SCOPE_RETIRED")
 
     case("Swift CodeQL still requires macOS",
