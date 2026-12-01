@@ -162,6 +162,7 @@ def check_android_dependency_submission_contract(workflows, findings):
         "android/helper/**/gradle-wrapper.properties",
         "android/helper/gradle/**",
         ".github/workflows/android-dependency-submission.yml",
+        ".github/workflows/java-lts.yml",
     }
     actual_paths = (push or {}).get("paths") if isinstance(push, dict) else None
     if (
@@ -476,6 +477,7 @@ def check_android_seed_contract(workflows, findings):
         "android/helper/**/gradle-wrapper.properties",
         "android/helper/gradle/**",
         ".github/workflows/android-cache-seed.yml",
+        ".github/workflows/java-lts.yml",
     }
     actual = (push or {}).get("paths") if isinstance(push, dict) else None
     if (
@@ -492,7 +494,7 @@ def check_android_seed_contract(workflows, findings):
     if seed.get("if") != "${{ github.ref == 'refs/heads/main' }}":
         findings.add("ANDROID_SEED_AUTHORITY", filename, "seed must write only on main")
     java = next((step for step in seed.get("steps", [])
-                 if step.get("name") == "Seed architecture-matched Java 25 / Gradle caches"), {})
+                 if step.get("name") == "Seed architecture-matched Java LTS / Gradle caches"), {})
     with_input = java.get("with") or {}
     if with_input.get("cache-read-only") is not False:
         findings.add("ANDROID_SEED_AUTHORITY", filename,
@@ -1006,24 +1008,52 @@ def check_runner_policy(root, workflows, policy, findings):
         swift_owner = owners["swift-codeql-ga-channel"]
         build_owner = owners["xcode-build-runner"]
         java_owner = owners["android-java-lts-major"]
-        java_selector = java_owner["provenance"]["selector"]
-        java_paths = set()
-        java_valid = isinstance(java_selector, str) and re.fullmatch(r"[0-9]+", java_selector) is not None
+        resolver = ".github/workflows/java-lts.yml"
+        selector = "${{ needs.java-lts.outputs.major }}"
+        caller = {"uses": "$/" + resolver, "permissions": {}}
+        java_paths = {resolver}
+        java_valid = (
+            java_owner["source"] == resolver
+            and java_owner["strategy"] == "CHANNEL"
+            and java_owner["authority"] == "https://api.adoptium.net/v3/info/available_releases"
+            and java_owner["provenance"] == {
+                "resolver": "adoptium-lts/v1", "resolver_path": resolver}
+        )
         for filename, workflow in workflows.items():
-            for job in (workflow.get("jobs") or {}).values():
+            jobs = workflow.get("jobs") or {}
+            count = 0
+            for job in jobs.values():
                 for step in steps_of(job):
                     if not isinstance(step, dict) or not str(step.get("uses", "")).startswith("actions/setup-java@"):
                         continue
-                    java_paths.add(".github/workflows/" + filename)
+                    count += 1
                     inputs = step.get("with") or {}
-                    if (str(inputs.get("java-version")) != java_selector
+                    if (inputs.get("java-version") != selector
                             or inputs.get("distribution") != "temurin"
-                            or inputs.get("check-latest") is not True):
+                            or inputs.get("check-latest") is not True
+                            or any(key in inputs for key in ("java-version-file", "architecture", "java-package"))
+                            or "java-lts" not in needs_of(job)
+                            or any("continue-on-error" in item
+                                   or re.search(r"(?:always|failure|cancelled)\s*\(", str(item.get("if", "")))
+                                   for item in (job, step))):
                         java_valid = False
-        if (not java_paths or not java_valid or java_owner["strategy"] != "UPDATE_PR"
-                or set(java_owner["source_paths"]) != java_paths):
+            calls = [key for key, job in jobs.items()
+                     if str(job.get("uses", "")).removeprefix("./").removeprefix("$/") == resolver]
+            if count:
+                java_paths.add(".github/workflows/" + filename)
+                if calls != ["java-lts"] or jobs.get("java-lts") != caller:
+                    java_valid = False
+            elif calls:
+                java_valid = False
+        metadata = owners["java-lts-metadata-runner"]
+        if (not java_valid or java_paths == {resolver}
+                or set(java_owner["source_paths"]) != java_paths
+                or len(java_owner["source_paths"]) != len(java_paths)
+                or metadata["strategy"] != "CHANNEL"
+                or metadata["source"] != resolver or metadata["source_paths"] != [resolver]
+                or metadata["provenance"] != {"label": "ubuntu-latest"}):
             findings.add("JAVA_LIFECYCLE", ".github/dependency-update-policy.json",
-                         "Java lifecycle must cover all setup-java steps with one reviewed LTS major and latest patch selection")
+                         "Java maintenance must use the unique isolated LTS resolver and latest patch")
         if (len(owners) != len(entries)
             or linux_owner["strategy"] != "UPDATE_PR"
             or linux_owner["provenance"]["label"] != target
@@ -1091,6 +1121,8 @@ def check_hygiene(workflows, findings):
             findings.add("HYGIENE_NO_CONCURRENCY", filename,
                          "workflow does not declare `concurrency:`")
         for job_id, job in (workflow.get("jobs") or {}).items():
+            if job == {"uses": "$/.github/workflows/java-lts.yml", "permissions": {}}:
+                continue  # exact callee hash and timeout are separately enforced
             if job.get("timeout-minutes") is None:
                 findings.add("HYGIENE_NO_TIMEOUT", f"{filename}:{job_id}",
                              "job does not declare `timeout-minutes:`")
@@ -1232,11 +1264,11 @@ def check_codeql_authority(root, workflows, policy, findings):
                     findings.add("CODEQL_TOOLS_OVERRIDE", f"codeql.yml:{job_id}",
                                  "pinned CodeQL bundle must not be replaced by custom tools")
 
-    if set(jobs) != {"scan-guard", "analyze"}:
+    if set(jobs) != {"scan-guard", "java-lts", "analyze"}:
         findings.add("CODEQL_SCOPE_RETIRED", where,
                      "PR scope/classifier and extra CodeQL jobs must stay retired")
     analyze = jobs.get("analyze") or {}
-    if (analyze.get("needs") != "scan-guard"
+    if (needs_of(analyze) != {"scan-guard", "java-lts"}
         or analyze.get("if") != "needs.scan-guard.outputs.should_scan == 'true'"):
         findings.add("CODEQL_FULL_MATRIX", where,
                      "full matrix must run on explicit dispatch and changed scheduled main SHA")
@@ -1271,7 +1303,7 @@ def check_codeql_authority(root, workflows, policy, findings):
                          "every full-scan language must initialize, checkout, and analyze")
     for name in ("Set up Java", "Set up Android SDK", "Install Android 17 SDK",
                  "Install native ARM64 Android 37 build tools", "Validate Gradle wrapper",
-                 "Build Android helper for CodeQL", "Verify Java 25 / Android 17 toolchain"):
+                 "Build Android helper for CodeQL", "Verify Java LTS / Android 17 toolchain"):
         step = steps.get(name)
         if not isinstance(step, dict) or step.get("if") != "matrix.language == 'java-kotlin'":
             findings.add("CODEQL_FULL_MATRIX", f"codeql.yml:{name}",
@@ -1316,7 +1348,7 @@ def check_release_codeql_security(root, workflows, policy, findings):
         or "should_scan=true" not in decide_run):
         findings.add("CODEQL_SCHEDULE_GUARD", where, "unchanged exact-main SHA guard missing")
     analyze = (codeql.get("jobs") or {}).get("analyze") or {}
-    if (analyze.get("needs") != "scan-guard"
+    if (needs_of(analyze) != {"scan-guard", "java-lts"}
         or analyze.get("if") != "needs.scan-guard.outputs.should_scan == 'true'"):
         findings.add("CODEQL_SCHEDULE_GUARD", where, "matrix must depend on successful schedule guard")
     steps = {s.get("name"): s for s in steps_of(analyze) if isinstance(s, dict)}
