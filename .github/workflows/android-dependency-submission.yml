@@ -9,6 +9,7 @@ on:
       - "android/helper/**/gradle-wrapper.properties"
       - "android/helper/gradle/**"
       - ".github/workflows/android-dependency-submission.yml"
+      - ".github/workflows/java-lts.yml"
   workflow_dispatch:
 
 permissions:
@@ -19,7 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
   submit:
+    needs: java-lts
     name: Submit Android Gradle Dependency Graph
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
@@ -34,7 +39,7 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: ${{ needs.java-lts.outputs.major }}
           check-latest: true
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4

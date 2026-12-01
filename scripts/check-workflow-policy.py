@@ -18,6 +18,7 @@ are reported as SKIPPED findings rather than being treated as a pass; use
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -161,6 +162,7 @@ def check_android_dependency_submission_contract(workflows, findings):
         "android/helper/**/gradle-wrapper.properties",
         "android/helper/gradle/**",
         ".github/workflows/android-dependency-submission.yml",
+        ".github/workflows/java-lts.yml",
     }
     actual_paths = (push or {}).get("paths") if isinstance(push, dict) else None
     if (
@@ -475,6 +477,7 @@ def check_android_seed_contract(workflows, findings):
         "android/helper/**/gradle-wrapper.properties",
         "android/helper/gradle/**",
         ".github/workflows/android-cache-seed.yml",
+        ".github/workflows/java-lts.yml",
     }
     actual = (push or {}).get("paths") if isinstance(push, dict) else None
     if (
@@ -491,7 +494,7 @@ def check_android_seed_contract(workflows, findings):
     if seed.get("if") != "${{ github.ref == 'refs/heads/main' }}":
         findings.add("ANDROID_SEED_AUTHORITY", filename, "seed must write only on main")
     java = next((step for step in seed.get("steps", [])
-                 if step.get("name") == "Seed architecture-matched Java 25 / Gradle caches"), {})
+                 if step.get("name") == "Seed architecture-matched Java LTS / Gradle caches"), {})
     with_input = java.get("with") or {}
     if with_input.get("cache-read-only") is not False:
         findings.add("ANDROID_SEED_AUTHORITY", filename,
@@ -1005,24 +1008,83 @@ def check_runner_policy(root, workflows, policy, findings):
         swift_owner = owners["swift-codeql-ga-channel"]
         build_owner = owners["xcode-build-runner"]
         java_owner = owners["android-java-lts-major"]
-        java_selector = java_owner["provenance"]["selector"]
-        java_paths = set()
-        java_valid = isinstance(java_selector, str) and re.fullmatch(r"[0-9]+", java_selector) is not None
+        resolver = ".github/workflows/java-lts.yml"
+        selector = "${{ needs.java-lts.outputs.major }}"
+        caller = {"uses": "$/" + resolver, "permissions": {}}
+        java_paths = {resolver}
+        java_valid = (
+            java_owner["source"] == resolver
+            and java_owner["strategy"] == "CHANNEL"
+            and java_owner["authority"] == "https://api.adoptium.net/v3/info/available_releases"
+            and java_owner["provenance"] == {
+                "resolver": "adoptium-lts/v1", "resolver_path": resolver}
+        )
         for filename, workflow in workflows.items():
-            for job in (workflow.get("jobs") or {}).values():
+            jobs = workflow.get("jobs") or {}
+            count = 0
+            for job in jobs.values():
                 for step in steps_of(job):
                     if not isinstance(step, dict) or not str(step.get("uses", "")).startswith("actions/setup-java@"):
                         continue
-                    java_paths.add(".github/workflows/" + filename)
+                    count += 1
                     inputs = step.get("with") or {}
-                    if (str(inputs.get("java-version")) != java_selector
+                    if (inputs.get("java-version") != selector
                             or inputs.get("distribution") != "temurin"
-                            or inputs.get("check-latest") is not True):
+                            or inputs.get("check-latest") is not True
+                            or any(key in inputs for key in ("java-version-file", "architecture", "java-package"))
+                            or "java-lts" not in needs_of(job)
+                            or any("continue-on-error" in item
+                                   or re.search(r"(?:always|failure|cancelled)\s*\(", str(item.get("if", "")))
+                                   for item in (job, step))):
                         java_valid = False
-        if (not java_paths or not java_valid or java_owner["strategy"] != "UPDATE_PR"
-                or set(java_owner["source_paths"]) != java_paths):
+            calls = [key for key, job in jobs.items()
+                     if str(job.get("uses", "")).removeprefix("./").removeprefix("$/") == resolver]
+            if count:
+                java_paths.add(".github/workflows/" + filename)
+                if calls != ["java-lts"] or jobs.get("java-lts") != caller:
+                    java_valid = False
+            elif calls:
+                java_valid = False
+        # Real build producers must verify the selected runtime separately
+        # and its derived intermediate classfile target without a static override.
+        for filename, job_id in (("ci.yml", "android-helper"),
+                                 ("codeql.yml", "analyze"),
+                                 ("android-cache-seed.yml", "seed")):
+            job = (workflows.get(filename, {}).get("jobs") or {}).get(job_id, {})
+            checks = [step for step in steps_of(job)
+                      if step.get("name") == "Verify Java LTS / Android 17 toolchain"]
+            if (len(checks) != 1 or
+                    (checks[0].get("env") or {}).get("JAVA_LTS_MAJOR") != selector
+                    or checks[0].get("run") not in (
+                        "scripts/check-android-toolchain.sh", "bash scripts/check-android-toolchain.sh")):
+                java_valid = False
+        live_job = (workflows.get("ci.yml", {}).get("jobs") or {}).get("android-helper", {})
+        live_steps = [step for step in steps_of(live_job)
+                      if step.get("name") == "Verify live local latest LTS selection"]
+        if (len(live_steps) != 1 or
+                live_steps[0].get("if") != "${{ steps.scope.outputs.docs_only != 'true' }}" or
+                "continue-on-error" in live_steps[0] or
+                str(live_steps[0].get("run", "")).strip() != (
+                    'set -euo pipefail\n'
+                    'selected="$(python3 scripts/select-java-lts.py)"\n'
+                    '[[ "$selected" == "$(realpath "$JAVA_HOME")" ]]\n'
+                    'echo "Live latest LTS patch matches setup-java JDK"')):
+            java_valid = False
+        fixture_job = (workflows.get("ci.yml", {}).get("jobs") or {}).get("scripts", {})
+        fixture_steps = [step for step in steps_of(fixture_job)
+                         if step.get("name") == "Latest Java LTS local selection fixtures"]
+        if (len(fixture_steps) != 1 or
+                fixture_steps[0].get("run") != "python3 scripts/select-java-lts.py --self-test"):
+            java_valid = False
+        metadata = owners["java-lts-metadata-runner"]
+        if (not java_valid or java_paths == {resolver}
+                or set(java_owner["source_paths"]) != java_paths
+                or len(java_owner["source_paths"]) != len(java_paths)
+                or metadata["strategy"] != "CHANNEL"
+                or metadata["source"] != resolver or metadata["source_paths"] != [resolver]
+                or metadata["provenance"] != {"label": "ubuntu-latest"}):
             findings.add("JAVA_LIFECYCLE", ".github/dependency-update-policy.json",
-                         "Java lifecycle must cover all setup-java steps with one reviewed LTS major and latest patch selection")
+                         "Java maintenance must use the unique isolated LTS resolver and latest patch")
         if (len(owners) != len(entries)
             or linux_owner["strategy"] != "UPDATE_PR"
             or linux_owner["provenance"]["label"] != target
@@ -1068,12 +1130,30 @@ def check_runner_policy(root, workflows, policy, findings):
         )
 
 
+def check_java_lts_resolver(root, findings):
+    """Bind the isolated, read-only reusable workflow to EG's reviewed v1 contract."""
+    path = ".github/workflows/java-lts.yml"
+    try:
+        with open(os.path.join(root, path), "rb") as handle:
+            raw = handle.read()
+        blob = hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
+    except OSError as error:
+        findings.add("JAVA_LIFECYCLE", path, f"cannot read canonical resolver: {error}")
+        return
+    if blob != "00f2397d37f525d56e73bf16a537f9b6df02af60":
+        findings.add("JAVA_LIFECYCLE", path, "canonical Java LTS resolver drift")
+
+
 def check_hygiene(workflows, findings):
     for filename, workflow in workflows.items():
-        if "concurrency" not in workflow:
+        # The exact canonical resolver is reusable metadata-only; it has no
+        # independent trigger or workflow concurrency. Its job timeout remains required.
+        if filename != "java-lts.yml" and "concurrency" not in workflow:
             findings.add("HYGIENE_NO_CONCURRENCY", filename,
                          "workflow does not declare `concurrency:`")
         for job_id, job in (workflow.get("jobs") or {}).items():
+            if job == {"uses": "$/.github/workflows/java-lts.yml", "permissions": {}}:
+                continue  # exact callee hash and timeout are separately enforced
             if job.get("timeout-minutes") is None:
                 findings.add("HYGIENE_NO_TIMEOUT", f"{filename}:{job_id}",
                              "job does not declare `timeout-minutes:`")
@@ -1215,11 +1295,11 @@ def check_codeql_authority(root, workflows, policy, findings):
                     findings.add("CODEQL_TOOLS_OVERRIDE", f"codeql.yml:{job_id}",
                                  "pinned CodeQL bundle must not be replaced by custom tools")
 
-    if set(jobs) != {"scan-guard", "analyze"}:
+    if set(jobs) != {"scan-guard", "java-lts", "analyze"}:
         findings.add("CODEQL_SCOPE_RETIRED", where,
                      "PR scope/classifier and extra CodeQL jobs must stay retired")
     analyze = jobs.get("analyze") or {}
-    if (analyze.get("needs") != "scan-guard"
+    if (needs_of(analyze) != {"scan-guard", "java-lts"}
         or analyze.get("if") != "needs.scan-guard.outputs.should_scan == 'true'"):
         findings.add("CODEQL_FULL_MATRIX", where,
                      "full matrix must run on explicit dispatch and changed scheduled main SHA")
@@ -1254,7 +1334,7 @@ def check_codeql_authority(root, workflows, policy, findings):
                          "every full-scan language must initialize, checkout, and analyze")
     for name in ("Set up Java", "Set up Android SDK", "Install Android 17 SDK",
                  "Install native ARM64 Android 37 build tools", "Validate Gradle wrapper",
-                 "Build Android helper for CodeQL", "Verify Java 25 / Android 17 toolchain"):
+                 "Build Android helper for CodeQL", "Verify Java LTS / Android 17 toolchain"):
         step = steps.get(name)
         if not isinstance(step, dict) or step.get("if") != "matrix.language == 'java-kotlin'":
             findings.add("CODEQL_FULL_MATRIX", f"codeql.yml:{name}",
@@ -1299,7 +1379,7 @@ def check_release_codeql_security(root, workflows, policy, findings):
         or "should_scan=true" not in decide_run):
         findings.add("CODEQL_SCHEDULE_GUARD", where, "unchanged exact-main SHA guard missing")
     analyze = (codeql.get("jobs") or {}).get("analyze") or {}
-    if (analyze.get("needs") != "scan-guard"
+    if (needs_of(analyze) != {"scan-guard", "java-lts"}
         or analyze.get("if") != "needs.scan-guard.outputs.should_scan == 'true'"):
         findings.add("CODEQL_SCHEDULE_GUARD", where, "matrix must depend on successful schedule guard")
     steps = {s.get("name"): s for s in steps_of(analyze) if isinstance(s, dict)}
@@ -1844,6 +1924,7 @@ def main():
     check_permissions(workflows, policy, findings)
     check_trust_boundaries(workflows, policy, findings)
     check_runner_policy(args.root, workflows, policy, findings)
+    check_java_lts_resolver(args.root, findings)
     check_hygiene(workflows, findings)
     check_labels(args.root, findings)
     check_issue_labeler_safety(args.root, workflows, findings)

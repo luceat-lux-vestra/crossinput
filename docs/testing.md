@@ -251,8 +251,10 @@ physically connected SM-G977N + DeX and collects evidence under
 Prerequisites: ADB device connected (`adb devices` shows exactly one usable
 device, or set `ANDROID_SERIAL`), DeX active on the external display,
 `python3`, `jq`; optional `scrcpy >= 4.1` for the DeX-display recording.
-JDK 25 LTS is required for helper builds. The verification driver keeps an existing
-Java 25 `JAVA_HOME` or selects an installed Java 25 automatically.
+Helper builds follow the newest stable Java LTS major and patch at execution.
+The driver queries Adoptium and automatically selects a matching installed JDK
+(including `JAVA_HOME`, SDKMAN and standard JDK locations). If the current
+patch is unavailable locally, install it before running; no older/non-LTS fallback.
 
 Invocation (SSH into the home Mac; the caller controls checkout state — the
 script never mutates history):

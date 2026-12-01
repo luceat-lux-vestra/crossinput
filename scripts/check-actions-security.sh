@@ -11,7 +11,7 @@ if [ ! -x "$ACTIONLINT_BIN" ]; then
   exit 1
 fi
 
-"$ACTIONLINT_BIN" "$ROOT"/.github/workflows/*.yml
+python3 "$ROOT/scripts/check-actionlint-semantics.py" "$ACTIONLINT_BIN"
 
 fixture_dir="$TOOLS_DIR/negative/.github/workflows"
 mkdir -p "$fixture_dir"

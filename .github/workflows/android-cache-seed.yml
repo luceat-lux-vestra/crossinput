@@ -15,6 +15,7 @@ on:
       # here. Launcher/native-SDK changes are validated by PR CI but cannot
       # create a new cache key, so seeding them would only repeat validation.
       - '.github/workflows/android-cache-seed.yml'
+      - '.github/workflows/java-lts.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,7 +26,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
   seed:
+    needs: java-lts
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
@@ -36,11 +41,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Seed architecture-matched Java 25 / Gradle caches
+      - name: Seed architecture-matched Java LTS / Gradle caches
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ needs.java-lts.outputs.major }}
           check-latest: true
           cache: gradle
           cache-jdk: true
@@ -73,5 +78,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug test --console=plain
 
-      - name: Verify Java 25 / Android 17 toolchain
+      - name: Verify Java LTS / Android 17 toolchain
+        env:
+          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
         run: bash scripts/check-android-toolchain.sh

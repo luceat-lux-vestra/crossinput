@@ -32,6 +32,7 @@ JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 RELEVANT_PATHS = frozenset({
     ".github/hardening-policy.json",
     ".github/workflows/codeql.yml",
+    ".github/workflows/java-lts.yml",
     ".github/workflows/ci.yml",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
@@ -81,30 +82,43 @@ def require_supported_codeql_patch(entry: dict) -> None:
     require(isinstance(patch, str) and patch,
             "CodeQL workflow change has no reviewable patch")
 
+    # Exact one-time structural transition; no other changed lines admitted.
+    migration_lines = [
+        "+  java-lts:",
+        "+    uses: $/.github/workflows/java-lts.yml",
+        "+    permissions: {}",
+        "-    needs: scan-guard",
+        "+    needs: [scan-guard, java-lts]",
+        "-          java-version: '25'",
+        "+          java-version: ${{ needs.java-lts.outputs.major }}",
+        "-      - name: Verify Java 25 / Android 17 toolchain",
+        "+      - name: Verify Java LTS / Android 17 toolchain",
+        "+        env:",
+        "+          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}"
+    ]
+    changed_lines = [
+        line for line in patch.splitlines()
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    ]
+    if sorted(changed_lines) == sorted(migration_lines):
+        return
+
     action_line = re.compile(
         r"uses:\s*("
         r"github/codeql-action/(?:init|analyze|autobuild)"
         r"|actions/setup-java"
         r")@[0-9a-f]{40}(?:\s+#.*)?\Z"
     )
-    java_version_line = re.compile(
-        rf"java-version:\s*['\"]({re.escape(JAVA_COMPATIBILITY_MAJOR)}"
-        rf"(?:\.[0-9]+(?:\.[0-9]+)?)?)['\"]\Z"
-    )
-    check_latest_line = re.compile(r"check-latest:\s*true\Z")
     runner_line = re.compile(
         r"(?:runs-on|os):\s*(ubuntu-[0-9]+[.][0-9]+-arm)\Z"
     )
 
     removed_actions = []
     added_actions = []
-    removed_java = []
-    added_java = []
     removed_runners = []
     added_runners = []
     removed_swift_runner = []
     added_swift_runner = []
-    added_check_latest = 0
     changed = 0
 
     for line in patch.splitlines():
@@ -118,17 +132,6 @@ def require_supported_codeql_patch(entry: dict) -> None:
             (added_actions if line.startswith("+") else removed_actions).append(
                 action.group(1)
             )
-            continue
-
-        java_version = java_version_line.fullmatch(body)
-        if java_version is not None:
-            (added_java if line.startswith("+") else removed_java).append(
-                java_version.group(1)
-            )
-            continue
-
-        if line.startswith("+") and check_latest_line.fullmatch(body):
-            added_check_latest += 1
             continue
 
         runner = runner_line.fullmatch(body)
@@ -157,17 +160,6 @@ def require_supported_codeql_patch(entry: dict) -> None:
                 "CodeQL action pin update must include old and new pins")
         require(sorted(removed_actions) == sorted(added_actions),
                 "CodeQL action identity changed instead of pin-only update")
-
-    if removed_java or added_java or added_check_latest:
-        require(
-            len(removed_java) == 1
-            and len(added_java) == 1
-            and removed_java[0].startswith(f"{JAVA_COMPATIBILITY_MAJOR}.")
-            and added_java[0] == JAVA_COMPATIBILITY_MAJOR
-            and added_check_latest == 1,
-            "CodeQL Java maintenance change must be exactly patch-pin -> "
-            "Java 25 channel plus check-latest",
-        )
 
     if removed_runners or added_runners:
         target_runner = linux_arm64_runner()
@@ -413,17 +405,33 @@ def self_test() -> None:
         "patch": pin_patch,
     }]], sha)
 
-    runtime_patch = (
-        "@@ -1,3 +1,4 @@\n"
-        f"-          java-version: '{legacy_java_patch}'\n"
-        f"+          java-version: '{JAVA_COMPATIBILITY_MAJOR}'\n"
-        "+          check-latest: true"
-    )
+    runtime_patch = "\n".join([
+        "+  java-lts:",
+        "+    uses: $/.github/workflows/java-lts.yml",
+        "+    permissions: {}",
+        "-    needs: scan-guard",
+        "+    needs: [scan-guard, java-lts]",
+        "-          java-version: '25'",
+        "+          java-version: ${{ needs.java-lts.outputs.major }}",
+        "-      - name: Verify Java 25 / Android 17 toolchain",
+        "+      - name: Verify Java LTS / Android 17 toolchain",
+        "+        env:",
+        "+          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}"
+    ])
     assert classify(pull, [[{
         "filename": ".github/workflows/codeql.yml",
         "status": "modified",
         "patch": runtime_patch,
     }]], sha)
+    for unsafe in (runtime_patch + "\n+        upload: never",
+                   runtime_patch.replace("+    permissions: {}", "+    permissions: write-all"),
+                   runtime_patch.replace("+    needs: [scan-guard, java-lts]", "+    needs: scan-guard")):
+        try:
+            require_supported_codeql_patch({"status": "modified", "patch": unsafe})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsafe Java LTS migration accepted")
 
     runner_patch = (
         "@@ -1,4 +1,4 @@\n"

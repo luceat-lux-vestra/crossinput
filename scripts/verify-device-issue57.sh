@@ -505,24 +505,15 @@ fi
 # identifier state, sanitize_stream, publish_sanitized, discard semantics.
 adb -s "$DEVICE" exec-out dumpsys display >"$(ev dumpsys-display.txt)"
 
-# The helper toolchain is Java 25 LTS. Prefer the caller's JAVA_HOME when
-# it is already Java 25; otherwise select an installed Java 25 deterministically.
-if ! { [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ] && "$JAVA_HOME/bin/java" -version 2>&1 | grep -q '"25\.'; }; then
-    for candidate in "$HOME"/.sdkman/candidates/java/current "$HOME"/.sdkman/candidates/java/25* /Library/Java/JavaVirtualMachines/*/Contents/Home; do
-        if [ -x "$candidate/bin/java" ] && "$candidate/bin/java" -version 2>&1 | grep -q '"25\.'; then
-            export JAVA_HOME="$candidate"
-            break
-        fi
-    done
-fi
-if ! { [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ] && "$JAVA_HOME/bin/java" -version 2>&1 | grep -q '"25\.'; }; then
-    echo "Java 25 LTS is required for the Android helper verification build" >&2
+# Select the installed latest upstream LTS patch; no stale or non-LTS fallback.
+if ! JAVA_HOME="$(python3 "$ROOT/scripts/select-java-lts.py")"; then
     exit "$EXIT_USAGE"
 fi
+export JAVA_HOME
 # Record only version/vendor of the selected JVM - absolute toolchain paths
 # are host-identifying and never persist to evidence.
 JAVA_RUNTIME_LINE="$({ [ -n "${JAVA_HOME:-}" ] && "$JAVA_HOME/bin/java" -version || java -version; } 2>&1 | head -1)"
-JAVA_VERSION="$(printf '%s' "$JAVA_RUNTIME_LINE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+JAVA_VERSION="$(printf '%s\n' "$JAVA_RUNTIME_LINE" | awk -F'"' '/version/ {print $2; exit}')"
 case "$JAVA_RUNTIME_LINE" in
     *Temurin*) JAVA_VENDOR=temurin ;;
     *Corretto* | *amzn*) JAVA_VENDOR=corretto ;;

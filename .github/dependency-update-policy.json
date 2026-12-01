@@ -82,20 +82,37 @@
     },
     {
       "id": "android-java-lts-major",
-      "source": ".github/workflows/android-cache-seed.yml",
+      "source": ".github/workflows/java-lts.yml",
       "source_paths": [
+        ".github/workflows/java-lts.yml",
         ".github/workflows/android-cache-seed.yml",
         ".github/workflows/android-dependency-submission.yml",
         ".github/workflows/ci.yml",
         ".github/workflows/codeql.yml"
       ],
-      "strategy": "UPDATE_PR",
+      "strategy": "CHANNEL",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "Native setup-java Temurin numeric LTS major and check-latest patch resolution; central read-only upstream LTS-major comparison and coordinated ordinary reviewed PR for major transitions.",
-      "owner": "luceat-lux-vestra/crossinput#294",
-      "validation": "All setup-java steps share the same reviewed major and current patch selection; real Android build/test, dependency submission, cache seed and protected-main CodeQL evidence; keep consumer Android/JVM compatibility independent.",
+      "mechanism": "One exact read-only Adoptium LTS resolver per top-level Java maintenance workflow; direct consumers use its major and check-latest for the newest patch. Local build entrypoints resolve the same live LTS and current stable patch, selecting an installed matching JDK. No numeric or stale fallback.",
+      "owner": "luceat-lux-vestra/crossinput#299",
+      "validation": "Canonical resolver identity, exact direct caller and needs/output binding, latest patch, actual Android build/test, graph submission, cache seed and CodeQL. Intermediate JVM target follows the selected JDK; Android SDK compatibility remains independent. Local selection and future-LTS negative fixtures.",
       "provenance": {
-        "selector": "25"
+        "resolver": "adoptium-lts/v1",
+        "resolver_path": ".github/workflows/java-lts.yml"
+      }
+    },
+    {
+      "id": "java-lts-metadata-runner",
+      "source": ".github/workflows/java-lts.yml",
+      "source_paths": [
+        ".github/workflows/java-lts.yml"
+      ],
+      "strategy": "CHANNEL",
+      "authority": "https://github.com/actions/runner-images",
+      "mechanism": "Official moving ubuntu-latest channel for isolated read-only metadata lookup, not product builds.",
+      "owner": "luceat-lux-vestra/crossinput#299",
+      "validation": "Exact canonical resolver source and caller binding.",
+      "provenance": {
+        "label": "ubuntu-latest"
       }
     }
   ]

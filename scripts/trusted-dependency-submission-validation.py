@@ -20,6 +20,7 @@ DEPENDENCY_GRAPH_CONFIGURATIONS = ".*(Compile|Runtime)Classpath"
 
 CONTROL_PATHS = {
     ".github/workflows/android-dependency-submission.yml",
+    ".github/workflows/java-lts.yml",
     ".github/workflows/ci.yml",
     ".github/hardening-policy.json",
     "scripts/trusted-dependency-submission-validation.py",
@@ -165,11 +166,16 @@ def check_contract(production: str, pr_workflow: str) -> None:
             "PR dependency adapter no longer validates wrappers")
     require("distribution: temurin" in production and "distribution: temurin" in job,
             "Java distribution drifted between production and PR adapter")
-    require('java-version: "25"' in production
-            and 'java-version: "25"' in job,
-            "Java compatibility line drifted between production and PR adapter")
-    require("check-latest: true" in production and "check-latest: true" in job,
-            "Java maintenance channel no longer follows the latest Java 25 patch")
+    selector = "java-version: ${{ needs.java-lts.outputs.major }}"
+    for workflow, consumer in ((production, extract_job(production, "submit")),
+                               (pr_workflow, job)):
+        require(extract_job(workflow, "java-lts").strip() ==
+                "uses: $/.github/workflows/java-lts.yml\n    permissions: {}",
+                "Java resolver must be exact read-only local call")
+        require("    needs: java-lts\n" in consumer and selector in consumer,
+                "Java maintenance must depend on exact resolver output")
+        require("check-latest: true" in consumer,
+                "Java maintenance must follow latest patch")
     require(
         'sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"'
         in production
@@ -317,14 +323,14 @@ def self_test() -> None:
 
     prod = (
         "on:\n  push:\n  workflow_dispatch:\npermissions:\n  contents: read\n"
-        "jobs:\n  submit:\n"
+        "jobs:\n  java-lts:\n    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n  submit:\n    needs: java-lts\n"
         "    if: ${{ github.ref == 'refs/heads/main' }}\n"
         "    permissions:\n      contents: write\n    steps:\n"
         "      - uses: actions/checkout@" + "1" * 40 + "\n"
         "        with:\n          persist-credentials: false\n"
         "      - uses: actions/setup-java@" + "2" * 40 + "\n"
         "        with:\n          distribution: temurin\n"
-        "          java-version: \"25\"\n"
+        "          java-version: ${{ needs.java-lts.outputs.major }}\n"
         "          check-latest: true\n"
         "      - uses: android-actions/setup-android@" + "3" * 40 + "\n"
         "      - name: Install Android 17 SDK\n        run: |\n"
@@ -337,7 +343,7 @@ def self_test() -> None:
         "          cache-read-only: true\n          validate-wrappers: true\n"
     )
     pr = (
-        "jobs:\n  dependencySubmissionValidation:\n"
+        "jobs:\n  java-lts:\n    uses: $/.github/workflows/java-lts.yml\n    permissions: {}\n  dependencySubmissionValidation:\n    needs: java-lts\n"
         "    permissions:\n      contents: read\n      pull-requests: read\n"
         "    steps:\n      - uses: actions/checkout@" + "1" * 40 + "\n"
         "        with:\n"
@@ -346,7 +352,7 @@ def self_test() -> None:
         "          persist-credentials: false\n"
         "      - uses: actions/setup-java@" + "2" * 40 + "\n"
         "        with:\n          distribution: temurin\n"
-        "          java-version: \"25\"\n"
+        "          java-version: ${{ needs.java-lts.outputs.major }}\n"
         "          check-latest: true\n"
         "      - uses: android-actions/setup-android@" + "3" * 40 + "\n"
         "      - name: Install Android 17 SDK\n        run: |\n"
@@ -362,6 +368,8 @@ def self_test() -> None:
     check_contract(prod, pr)
     for mutation in (
         pr.replace("generate-and-upload", "generate-and-submit"),
+        pr.replace("    needs: java-lts\n", ""),
+        pr.replace("java-version: ${{ needs.java-lts.outputs.major }}", "java-version: 25"),
         pr.replace("contents: read", "contents: write", 1),
         pr.replace(
             "gradle/actions/dependency-submission@" + "4" * 40,

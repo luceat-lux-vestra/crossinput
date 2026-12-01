@@ -385,13 +385,39 @@ def main():
              os.path.join(root, ".github", "dependency-update-policy.json"),
              '        ".github/workflows/android-cache-seed.yml",\n', ""),
          "RUNNER_POLICY")
+    case("Canonical Java LTS resolver cannot gain token authority",
+         lambda root: edit(workflow(root, "java-lts.yml"),
+                           "permissions: {}\n", "permissions:\n  contents: read\n"),
+         "JAVA_LIFECYCLE")
+    case("Canonical Java LTS resolver must have a bounded job timeout",
+         lambda root: edit(workflow(root, "java-lts.yml"),
+                           "    timeout-minutes: 2\n", ""),
+         "HYGIENE_NO_TIMEOUT")
     case("Java lifecycle cannot silently disable latest patch selection",
          lambda root: edit(workflow(root, "android-cache-seed.yml"),
                            "          check-latest: true\n", "          check-latest: false\n"),
          "JAVA_LIFECYCLE")
     case("Java lifecycle cannot silently diverge from the reviewed major",
          lambda root: edit(workflow(root, "android-cache-seed.yml"),
-                           "          java-version: '25'\n", "          java-version: '21'\n"),
+                           "          java-version: ${{ needs.java-lts.outputs.major }}\n", "          java-version: '21'\n"),
+         "JAVA_LIFECYCLE")
+    case("Java consumer must depend directly on resolver",
+         lambda root: edit(workflow(root, "android-cache-seed.yml"),
+                           "    needs: java-lts\n", ""),
+         "JAVA_LIFECYCLE")
+    case("Java resolver caller cannot gain authority",
+         lambda root: edit(workflow(root, "android-cache-seed.yml"),
+                           "    permissions: {}\n", "    permissions:\n      contents: read\n"),
+         "JAVA_LIFECYCLE")
+    case("Java runtime evidence must compare with resolved LTS",
+         lambda root: edit(workflow(root, "android-cache-seed.yml"),
+                           "          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}\n",
+                           "          JAVA_LTS_MAJOR: '25'\n"),
+         "JAVA_LIFECYCLE")
+    case("Live local LTS selection cannot be disabled",
+         lambda root: edit(workflow(root, "ci.yml"),
+                           "      - name: Verify live local latest LTS selection\n",
+                           "      - name: Removed live local latest LTS selection\n"),
          "JAVA_LIFECYCLE")
     case("consumer floor requires concrete compatibility classification",
          lambda root: edit(os.path.join(root, ".github", "dependency-update-policy.json"),
@@ -658,9 +684,9 @@ def main():
 
     case("CodeQL PR classifier job must stay retired",
          lambda root: edit(workflow(root, "codeql.yml"),
-                           "jobs:\n  scan-guard:",
-                           f"jobs:\n  scope:\n    runs-on: {linux_arm64_runner(root)}\n"
-                           "    steps:\n      - run: echo obsolete\n  scan-guard:"),
+                           "  scan-guard:\n",
+                           f"  scope:\n    runs-on: {linux_arm64_runner(root)}\n"
+                           "    steps:\n      - run: echo obsolete\n  scan-guard:\n"),
          "CODEQL_SCOPE_RETIRED")
 
     case("Swift CodeQL still requires macOS",
