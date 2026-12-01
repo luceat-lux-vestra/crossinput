@@ -385,6 +385,14 @@ def main():
              os.path.join(root, ".github", "dependency-update-policy.json"),
              '        ".github/workflows/android-cache-seed.yml",\n', ""),
          "RUNNER_POLICY")
+    case("Canonical Java LTS resolver cannot gain token authority",
+         lambda root: edit(workflow(root, "java-lts.yml"),
+                           "permissions: {}\n", "permissions:\n  contents: read\n"),
+         "JAVA_LIFECYCLE")
+    case("Canonical Java LTS resolver must have a bounded job timeout",
+         lambda root: edit(workflow(root, "java-lts.yml"),
+                           "    timeout-minutes: 2\n", ""),
+         "HYGIENE_NO_TIMEOUT")
     case("Java lifecycle cannot silently disable latest patch selection",
          lambda root: edit(workflow(root, "android-cache-seed.yml"),
                            "          check-latest: true\n", "          check-latest: false\n"),
