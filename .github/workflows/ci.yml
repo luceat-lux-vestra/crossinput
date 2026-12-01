@@ -399,6 +399,9 @@ jobs:
       - name: "Repository hardening policy fixtures"
         if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/test-workflow-policy.py
+      - name: "Latest Java LTS local selection fixtures"
+        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
+        run: python3 scripts/select-java-lts.py --self-test
       - name: "Fast evidence resolver fixtures"
         if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/test-fast-evidence.py
