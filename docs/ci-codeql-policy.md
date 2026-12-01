@@ -90,10 +90,14 @@ The lifecycle registry owns every Android maintenance `setup-java` step.
 Each top-level workflow invokes the exact read-only Adoptium LTS resolver once
 and passes its major to all Temurin consumers; `check-latest: true` selects the
 latest patch. Malformed metadata or resolver failure closes the gate, with no
-numeric fallback. Android Java/Kotlin compilation still targets JVM 25 and
-classfile major 69 independently of the selected build JDK. Local developer
-and historical device qualification scripts retain their explicit Java 25
-contract; they do not establish the current CI maintenance LTS. The macOS 15
+numeric fallback. The local bootstrap, build and device verification entrypoints
+also resolve the newest stable LTS major and patch from Adoptium and select a
+matching installed JDK; no static major, stale fallback or silent installation.
+Java/Kotlin intermediate bytecode follows the selected build JDK, and the classfile
+verifier derives its expected major from that JDK. Android minSdk/targetSdk and
+DEX runtime compatibility remain independent of the build JDK. Unsupported
+future toolchains fail build/test/scanner validation rather than silently falling
+back to an older LTS. The macOS 15
 lane is a concrete compatibility constraint, not an obsolete maintenance image.
 The Swift package currently declares only local targets and no external package
 dependencies; adding a no-op updater does not establish dependency coverage.
