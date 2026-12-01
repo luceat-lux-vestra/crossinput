@@ -1058,6 +1058,18 @@ def check_runner_policy(root, workflows, policy, findings):
                     or checks[0].get("run") not in (
                         "scripts/check-android-toolchain.sh", "bash scripts/check-android-toolchain.sh")):
                 java_valid = False
+        live_job = (workflows.get("ci.yml", {}).get("jobs") or {}).get("android-helper", {})
+        live_steps = [step for step in steps_of(live_job)
+                      if step.get("name") == "Verify live local latest LTS selection"]
+        if (len(live_steps) != 1 or
+                live_steps[0].get("if") != "${{ steps.scope.outputs.docs_only != 'true' }}" or
+                "continue-on-error" in live_steps[0] or
+                str(live_steps[0].get("run", "")).strip() != (
+                    'set -euo pipefail\n'
+                    'selected="$(python3 scripts/select-java-lts.py)"\n'
+                    '[[ "$selected" == "$(realpath "$JAVA_HOME")" ]]\n'
+                    'echo "Live latest LTS patch matches setup-java JDK"')):
+            java_valid = False
         fixture_job = (workflows.get("ci.yml", {}).get("jobs") or {}).get("scripts", {})
         fixture_steps = [step for step in steps_of(fixture_job)
                          if step.get("name") == "Latest Java LTS local selection fixtures"]
