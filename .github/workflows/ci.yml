@@ -13,6 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
   macos-app:
     name: macOS App Build + Test
     runs-on: xcode-27
@@ -171,6 +174,7 @@ jobs:
             "$RUNNER_TEMP/ampersand-compat/app/Ampersand.app"
 
   android-helper:
+    needs: java-lts
     name: Android Helper Build + Test
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
@@ -248,7 +252,7 @@ jobs:
         if: ${{ steps.scope.outputs.docs_only != 'true' }}
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ needs.java-lts.outputs.major }}
           check-latest: true
           cache: gradle
           cache-jdk: true
@@ -290,8 +294,10 @@ jobs:
           cd android/helper
           chmod +x gradlew
           ./gradlew test --console=plain
-      - name: Verify Java 25 / Android 17 toolchain
+      - name: Verify Java LTS / Android 17 toolchain
         if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        env:
+          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
         run: scripts/check-android-toolchain.sh
 
   markdown:
@@ -484,6 +490,7 @@ jobs:
 
 
   dependencySubmissionValidation:
+    needs: java-lts
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
@@ -580,7 +587,7 @@ jobs:
         if: ${{ steps.dependency-scope.outputs.required == 'true' }}
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: ${{ needs.java-lts.outputs.major }}
           check-latest: true
 
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
