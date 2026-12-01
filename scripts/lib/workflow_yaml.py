@@ -8,9 +8,9 @@ raises `WorkflowYamlError` on anything else, so an unparsable workflow fails
 the gate loudly instead of being ignored.
 
 Supported: block mappings, block sequences (including inline first keys such as
-`- uses: x`), plain/quoted scalars, flow sequences (`[a, b]`), and block
+`- uses: x`), plain/quoted scalars, flow sequences (`[a, b]`), empty flow mappings (`{}`), and block
 scalars (`|`, `>`), plus `#` comments. Not supported (and rejected): anchors,
-aliases, tags, flow mappings, multi-document streams.
+aliases, tags, nonempty flow mappings, multi-document streams.
 """
 
 import re
@@ -58,7 +58,7 @@ def _scan_lines(source):
 
 def _reject_unsupported(text, number):
     """Structural positions only; block-scalar bodies are never inspected."""
-    if text.startswith(("---", "...", "&", "*", "!", "{")):
+    if text != "{}" and text.startswith(("---", "...", "&", "*", "!", "{")):
         raise WorkflowYamlError(f"line {number}: unsupported YAML construct {text[:16]!r}")
 
 
@@ -85,6 +85,8 @@ def _split_key(content):
 
 
 def _scalar(text):
+    if text == "{}":
+        return {}
     if text == "":
         return None
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
