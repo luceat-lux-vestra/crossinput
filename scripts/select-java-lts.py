@@ -14,22 +14,35 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode
 
 API = "https://api.adoptium.net/v3"
 
 
-def read_json(path):
-    with urlopen(Request(API + path, headers={"Accept": "application/json"}),
-                 timeout=30) as response:
-        url = urlsplit(response.geturl())
-        if url.scheme != "https" or url.hostname != "api.adoptium.net":
-            raise ValueError("unexpected Adoptium metadata origin")
-        body = response.read(1_000_001)
-        if len(body) > 1_000_000:
-            raise ValueError("oversized Adoptium metadata")
-        return json.loads(body)
+def read_json(path, request=subprocess.run):
+    # Use the same HTTPS-only curl transport as the reviewed CI resolver.
+    # No user curl config, redirects, credentials, cached result or fallback.
+    endpoint = path.split("?", 1)[0]
+    try:
+        result = request(
+            ["curl", "--disable", "--fail", "--silent", "--show-error",
+             "--proto", "=https", "--connect-timeout", "10", "--max-time", "30",
+             "--max-filesize", "1000000", "--header", "Accept: application/json",
+             API + path],
+            capture_output=True, check=True, timeout=35,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", b"") or b""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace").strip()
+        raise ValueError(f"Adoptium metadata request failed at {endpoint}: "
+                         f"{detail or error}") from error
+    if len(result.stdout) > 1_000_000:
+        raise ValueError(f"oversized Adoptium metadata at {endpoint}")
+    try:
+        return json.loads(result.stdout)
+    except (ValueError, UnicodeError) as error:
+        raise ValueError(f"invalid Adoptium JSON at {endpoint}") from error
 
 
 def latest_major(data):
@@ -146,6 +159,26 @@ def self_test():
         except (ValueError, KeyError, TypeError):
             return
         raise AssertionError("invalid LTS metadata or fallback was accepted")
+
+    # Validate the actual metadata transport contract independently of the
+    # live integration probe. Network failures must not select a cached JDK.
+    def request_ok(args, **kwargs):
+        assert args[:5] == ["curl", "--disable", "--fail", "--silent", "--show-error"]
+        assert args[args.index("--proto") + 1] == "=https"
+        assert args[-1] == API + "/info/available_releases"
+        assert "--location" not in args and "-L" not in args
+        assert kwargs == {"capture_output": True, "check": True, "timeout": 35}
+        return subprocess.CompletedProcess(args, 0, stdout=b'{"ok":true}', stderr=b"")
+
+    def request_denied(args, **kwargs):
+        raise subprocess.CalledProcessError(22, args, stderr=b"HTTP 403")
+
+    def request_invalid(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout=b"not JSON", stderr=b"")
+
+    assert read_json("/info/available_releases", request_ok) == {"ok": True}
+    reject(lambda: read_json("/info/available_releases", request_denied))
+    reject(lambda: read_json("/info/available_releases", request_invalid))
 
     # Future-version fixtures prove the contract is not tied to today's LTS.
     assert latest_major({"available_lts_releases": [17, 29, 33],
