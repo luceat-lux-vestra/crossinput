@@ -92,9 +92,9 @@
       ],
       "strategy": "CHANNEL",
       "authority": "https://api.adoptium.net/v3/info/available_releases",
-      "mechanism": "One exact read-only Adoptium LTS resolver per top-level Java maintenance workflow; direct consumers use its major and check-latest for the newest patch. No numeric fallback.",
+      "mechanism": "One exact read-only Adoptium LTS resolver per top-level Java maintenance workflow; direct consumers use its major and check-latest for the newest patch. Local build entrypoints resolve the same live LTS and current stable patch, selecting an installed matching JDK. No numeric or stale fallback.",
       "owner": "luceat-lux-vestra/crossinput#299",
-      "validation": "Canonical resolver identity, exact direct caller and needs/output binding, latest patch, actual Android build/test, graph submission, cache seed and CodeQL. Product JVM target remains independent.",
+      "validation": "Canonical resolver identity, exact direct caller and needs/output binding, latest patch, actual Android build/test, graph submission, cache seed and CodeQL. Intermediate JVM target follows the selected JDK; Android SDK compatibility remains independent. Local selection and future-LTS negative fixtures.",
       "provenance": {
         "resolver": "adoptium-lts/v1",
         "resolver_path": ".github/workflows/java-lts.yml"
