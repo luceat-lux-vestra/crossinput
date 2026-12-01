@@ -414,6 +414,11 @@ def main():
                            "          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}\n",
                            "          JAVA_LTS_MAJOR: '25'\n"),
          "JAVA_LIFECYCLE")
+    case("Live local LTS selection cannot be disabled",
+         lambda root: edit(workflow(root, "ci.yml"),
+                           "      - name: Verify live local latest LTS selection\n",
+                           "      - name: Removed live local latest LTS selection\n"),
+         "JAVA_LIFECYCLE")
     case("consumer floor requires concrete compatibility classification",
          lambda root: edit(os.path.join(root, ".github", "dependency-update-policy.json"),
                            '"constraint": "COMPATIBILITY"', '"constraint": "EVIDENCE"'),
