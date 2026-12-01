@@ -1046,7 +1046,7 @@ def check_runner_policy(root, workflows, policy, findings):
             elif calls:
                 java_valid = False
         # Real build producers must verify the selected runtime separately
-        # from the product classfile target, without a static override.
+        # and its derived intermediate classfile target without a static override.
         for filename, job_id in (("ci.yml", "android-helper"),
                                  ("codeql.yml", "analyze"),
                                  ("android-cache-seed.yml", "seed")):
@@ -1058,6 +1058,12 @@ def check_runner_policy(root, workflows, policy, findings):
                     or checks[0].get("run") not in (
                         "scripts/check-android-toolchain.sh", "bash scripts/check-android-toolchain.sh")):
                 java_valid = False
+        fixture_job = (workflows.get("ci.yml", {}).get("jobs") or {}).get("scripts", {})
+        fixture_steps = [step for step in steps_of(fixture_job)
+                         if step.get("name") == "Latest Java LTS local selection fixtures"]
+        if (len(fixture_steps) != 1 or
+                fixture_steps[0].get("run") != "python3 scripts/select-java-lts.py --self-test"):
+            java_valid = False
         metadata = owners["java-lts-metadata-runner"]
         if (not java_valid or java_paths == {resolver}
                 or set(java_owner["source_paths"]) != java_paths
