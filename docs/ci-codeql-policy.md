@@ -86,11 +86,14 @@ and SARIF verdict are required before accepting this migration. Isolated read-on
 research evidence cannot satisfy protected-main release evidence. No routine PR
 full scan, language reduction, query suppression, or release authority change.
 
-The v3 lifecycle registry also owns every Android maintenance `setup-java` step.
-Temurin 25 is the observed current LTS major; `check-latest: true` resolves its
-latest patch. Central upstream comparison identifies a future LTS-major change
-for ordinary reviewed migration. The local guard checks the shared major and
-patch-selection contract, not a hardcoded global latest version. The macOS 15
+The lifecycle registry owns every Android maintenance `setup-java` step.
+Each top-level workflow invokes the exact read-only Adoptium LTS resolver once
+and passes its major to all Temurin consumers; `check-latest: true` selects the
+latest patch. Malformed metadata or resolver failure closes the gate, with no
+numeric fallback. Android Java/Kotlin compilation still targets JVM 25 and
+classfile major 69 independently of the selected build JDK. Local developer
+and historical device qualification scripts retain their explicit Java 25
+contract; they do not establish the current CI maintenance LTS. The macOS 15
 lane is a concrete compatibility constraint, not an obsolete maintenance image.
 The Swift package currently declares only local targets and no external package
 dependencies; adding a no-op updater does not establish dependency coverage.
