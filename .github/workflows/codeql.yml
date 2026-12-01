@@ -21,6 +21,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
   scan-guard:
     name: CodeQL schedule guard
     runs-on: ubuntu-26.04-arm
@@ -54,7 +57,7 @@ jobs:
           fi
 
   analyze:
-    needs: scan-guard
+    needs: [scan-guard, java-lts]
     if: needs.scan-guard.outputs.should_scan == 'true'
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ matrix.os }}
@@ -166,7 +169,7 @@ jobs:
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ needs.java-lts.outputs.major }}
           check-latest: true
           cache: gradle
           cache-jdk: true
@@ -201,8 +204,10 @@ jobs:
           chmod +x gradlew
           ./gradlew test assembleDebug --console=plain
 
-      - name: Verify Java 25 / Android 17 toolchain
+      - name: Verify Java LTS / Android 17 toolchain
         if: matrix.language == 'java-kotlin'
+        env:
+          JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
         run: scripts/check-android-toolchain.sh
 
       - name: Autobuild Swift sources for CodeQL
