@@ -4,6 +4,10 @@ plugins {
     id("com.android.application")
 }
 
+// Intermediate JVM target follows the selected build LTS. Android consumer
+// compatibility remains governed by the existing minSdk/targetSdk contract.
+val helperJavaTarget = JavaVersion.current()
+
 android {
     namespace = "com.crossinput.helper"
     compileSdk = 37
@@ -18,8 +22,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_25
-        targetCompatibility = JavaVersion.VERSION_25
+        sourceCompatibility = helperJavaTarget
+        targetCompatibility = helperJavaTarget
     }
 
     buildTypes {
@@ -35,7 +39,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget = JvmTarget.fromTarget("25")
+        jvmTarget = JvmTarget.fromTarget(helperJavaTarget.majorVersion)
     }
 }
 
