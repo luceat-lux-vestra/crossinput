@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-JAVA_HOME="${JAVA_25_HOME:-${JAVA_HOME:-$HOME/.sdkman/candidates/java/current}}"
+JAVA_HOME="${JAVA_HOME:-${JAVA_25_HOME:-$HOME/.sdkman/candidates/java/current}}"
 
 fail() {
   echo "ERROR: $*" >&2
@@ -12,7 +12,16 @@ fail() {
 
 [ -x "$JAVA_HOME/bin/java" ] || fail "JAVA_HOME does not contain java: $JAVA_HOME"
 JAVA_VERSION="$("$JAVA_HOME/bin/java" -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')"
-[ "${JAVA_VERSION%%.*}" = "25" ] || fail "Java 25 required; found $JAVA_VERSION"
+JAVA_MAJOR="${JAVA_VERSION%%.*}"
+[[ "$JAVA_MAJOR" =~ ^[1-9][0-9]*$ ]] || fail "Invalid Java version: $JAVA_VERSION"
+if [[ "${GITHUB_ACTIONS:-}" == true || -n "${JAVA_LTS_MAJOR:-}" ]]; then
+  [[ "${JAVA_LTS_MAJOR:-}" =~ ^[1-9][0-9]*$ ]] ||
+    fail "Missing or invalid resolved Java LTS major"
+  [ "$JAVA_MAJOR" = "$JAVA_LTS_MAJOR" ] ||
+    fail "Resolved Java LTS $JAVA_LTS_MAJOR required; found $JAVA_VERSION"
+fi
+# The Android helper's existing JVM compatibility target is independent.
+(( JAVA_MAJOR >= 25 )) || fail "Java 25 product compilation floor required; found $JAVA_VERSION"
 
 [ -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ] ||
   fail "Android 17 platform missing: $ANDROID_HOME/platforms/android-37.0/android.jar"
@@ -37,8 +46,8 @@ GRADLE_INFO="$(
 printf '%s\n' "$GRADLE_INFO"
 printf '%s\n' "$GRADLE_INFO" | grep -Fxq "Gradle $GRADLE_EXPECTED_VERSION" ||
   fail "Running Gradle does not match pinned wrapper version $GRADLE_EXPECTED_VERSION"
-printf '%s\n' "$GRADLE_INFO" | grep -Eq '^(Launcher JVM|JVM): .*25' ||
-  fail "Gradle is not running on Java 25"
+printf '%s\n' "$GRADLE_INFO" | grep -Eq "^(Launcher JVM|JVM):[[:space:]]+$JAVA_MAJOR([.[:space:]+-]|$)" ||
+  fail "Gradle launcher is not running on selected Java $JAVA_MAJOR"
 
 python3 - "$ROOT/android/helper/app/build" <<'PY'
 from pathlib import Path
