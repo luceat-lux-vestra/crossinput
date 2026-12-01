@@ -18,6 +18,7 @@ are reported as SKIPPED findings rather than being treated as a pass; use
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -1068,9 +1069,25 @@ def check_runner_policy(root, workflows, policy, findings):
         )
 
 
+def check_java_lts_resolver(root, findings):
+    """Bind the isolated, read-only reusable workflow to EG's reviewed v1 contract."""
+    path = ".github/workflows/java-lts.yml"
+    try:
+        with open(os.path.join(root, path), "rb") as handle:
+            raw = handle.read()
+        blob = hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
+    except OSError as error:
+        findings.add("JAVA_LIFECYCLE", path, f"cannot read canonical resolver: {error}")
+        return
+    if blob != "00f2397d37f525d56e73bf16a537f9b6df02af60":
+        findings.add("JAVA_LIFECYCLE", path, "canonical Java LTS resolver drift")
+
+
 def check_hygiene(workflows, findings):
     for filename, workflow in workflows.items():
-        if "concurrency" not in workflow:
+        # The exact canonical resolver is reusable metadata-only; it has no
+        # independent trigger or workflow concurrency. Its job timeout remains required.
+        if filename != "java-lts.yml" and "concurrency" not in workflow:
             findings.add("HYGIENE_NO_CONCURRENCY", filename,
                          "workflow does not declare `concurrency:`")
         for job_id, job in (workflow.get("jobs") or {}).items():
@@ -1844,6 +1861,7 @@ def main():
     check_permissions(workflows, policy, findings)
     check_trust_boundaries(workflows, policy, findings)
     check_runner_policy(args.root, workflows, policy, findings)
+    check_java_lts_resolver(args.root, findings)
     check_hygiene(workflows, findings)
     check_labels(args.root, findings)
     check_issue_labeler_safety(args.root, workflows, findings)
