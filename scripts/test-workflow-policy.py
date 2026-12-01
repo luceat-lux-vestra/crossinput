@@ -399,7 +399,15 @@ def main():
          "JAVA_LIFECYCLE")
     case("Java lifecycle cannot silently diverge from the reviewed major",
          lambda root: edit(workflow(root, "android-cache-seed.yml"),
-                           "          java-version: '25'\n", "          java-version: '21'\n"),
+                           "          java-version: ${{ needs.java-lts.outputs.major }}\n", "          java-version: '21'\n"),
+         "JAVA_LIFECYCLE")
+    case("Java consumer must depend directly on resolver",
+         lambda root: edit(workflow(root, "android-cache-seed.yml"),
+                           "    needs: java-lts\n", ""),
+         "JAVA_LIFECYCLE")
+    case("Java resolver caller cannot gain authority",
+         lambda root: edit(workflow(root, "android-cache-seed.yml"),
+                           "    permissions: {}\n", "    permissions:\n      contents: read\n"),
          "JAVA_LIFECYCLE")
     case("consumer floor requires concrete compatibility classification",
          lambda root: edit(os.path.join(root, ".github", "dependency-update-policy.json"),
