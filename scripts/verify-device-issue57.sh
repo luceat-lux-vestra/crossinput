@@ -513,7 +513,7 @@ export JAVA_HOME
 # Record only version/vendor of the selected JVM - absolute toolchain paths
 # are host-identifying and never persist to evidence.
 JAVA_RUNTIME_LINE="$({ [ -n "${JAVA_HOME:-}" ] && "$JAVA_HOME/bin/java" -version || java -version; } 2>&1 | head -1)"
-JAVA_VERSION="$(printf '%s' "$JAVA_RUNTIME_LINE" | grep -oE '[0-9]+(\.[0-9]+){2,}' | head -1 || true)"
+JAVA_VERSION="$(printf '%s\n' "$JAVA_RUNTIME_LINE" | awk -F'"' '/version/ {print $2; exit}')"
 case "$JAVA_RUNTIME_LINE" in
     *Temurin*) JAVA_VENDOR=temurin ;;
     *Corretto* | *amzn*) JAVA_VENDOR=corretto ;;
