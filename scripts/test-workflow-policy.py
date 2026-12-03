@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -317,6 +318,104 @@ def live_ruleset_fixtures():
         FAILURES.append("valid ruleset inventory rejected")
     else:
         print("  ok  valid ruleset inventory")
+
+    # Exercise the real API decoder and its consumers together, not a mocked
+    # gh_api return value. Include multi-page inventory and a legitimate push
+    # ruleset to distinguish missing evidence from an unrelated control.
+    policy["codeql_authority"] = "custom-workflow"
+    policy["actions_policy"] = {
+        "sha_pinning_required": True,
+        "default_workflow_permissions": "read",
+        "can_approve_pull_request_reviews": False,
+    }
+    policy["manual_live_readbacks"].update({
+        "codeql": "admin", "actions/permissions": "admin",
+        "actions/permissions/workflow": "admin",
+    })
+    repo = policy["repository_full_name"]
+    inventory_path = f"repos/{repo}/rulesets"
+    branch_path = f"{inventory_path}/{branch['id']}"
+    tag_path = f"{inventory_path}/{tag['id']}"
+    codeql_path = f"repos/{repo}/code-scanning/default-setup"
+    actions_path = f"repos/{repo}/actions/permissions"
+    token_path = f"{actions_path}/workflow"
+    push = {"id": 73, "name": "Fixture push", "target": "push"}
+    pages = [[branch, push], [tag]]
+    responses = {
+        inventory_path: pages,
+        branch_path: branch,
+        tag_path: tag,
+        codeql_path: {"state": "not-configured"},
+        actions_path: {"sha_pinning_required": True},
+        token_path: {"default_workflow_permissions": "read",
+                     "can_approve_pull_request_reviews": False},
+    }
+
+    def readback(name, path=None, value=None, *, raw=None, error=False, expected=None):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            endpoint = command[2]
+            calls.append(command)
+            if endpoint not in responses:
+                raise AssertionError(f"unexpected endpoint {endpoint}")
+            if endpoint == path and error:
+                return subprocess.CompletedProcess(command, 1, "", "permission denied")
+            payload = value if endpoint == path else responses[endpoint]
+            output = raw if endpoint == path and raw is not None else json.dumps(payload)
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        findings = checker.Findings()
+        with patch.object(checker.subprocess, "run", side_effect=fake_run):
+            checker.check_live(repo, policy, findings)
+        codes = [item[0] for item in findings.items]
+        good = (not codes if expected is None else
+                codes == [expected] and
+                bool(findings.fatal) == (expected not in ("SKIPPED", "MANUAL_UNVERIFIED")))
+        if not good or calls[0] != ["gh", "api", inventory_path, "--paginate", "--slurp"]:
+            FAILURES.append(f"{name}: expected {expected}, got {findings.items}; calls={calls}")
+        else:
+            print(f"  ok  {name}")
+
+    readback("complete paginated live readback")
+    for path in responses:
+        readback(f"successful null {path}", path, None, expected="LIVE_READBACK_MALFORMED")
+        readback(f"successful scalar {path}", path, 1, expected="LIVE_READBACK_MALFORMED")
+        readback(f"successful invalid JSON {path}", path, raw="{", expected="LIVE_READBACK_MALFORMED")
+    for path in (branch_path, tag_path, codeql_path, actions_path, token_path):
+        readback(f"successful array {path}", path, [], expected="LIVE_READBACK_MALFORMED")
+    for path in (inventory_path, branch_path, tag_path):
+        readback(f"required read unavailable {path}", path, error=True, expected="SKIPPED")
+    for path in (codeql_path, actions_path, token_path):
+        readback(f"admin read unavailable {path}", path, error=True, expected="MANUAL_UNVERIFIED")
+    for bad in ([], [None], {}, [branch, tag]):
+        readback(f"invalid pagination shape {bad!r}", inventory_path, bad,
+                 expected="LIVE_READBACK_MALFORMED")
+    readback("integer not boolean for Actions permission", actions_path,
+             {"sha_pinning_required": 1}, expected="ACTIONS_POLICY_DRIFT")
+    readback("integer not boolean for workflow permission", token_path,
+             {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": 0},
+             expected="ACTIONS_POLICY_DRIFT")
+
+    for name, entry in (
+            ("empty entry", {}),
+            ("missing target", {"id": 74, "name": "Other"}),
+            ("unknown target", {"id": 74, "name": "Other", "target": "other"}),
+            ("malformed target", {"id": 74, "name": "Other", "target": []}),
+            ("invalid id", {"id": True, "name": "Other", "target": "push"}),
+            ("missing name", {"id": 74, "target": "push"}),
+            ("duplicate identity across targets", {**push, "id": branch["id"]})):
+        findings = checker.Findings()
+        result = checker._select_ruleset([branch, tag, entry], "branch", policy, findings)
+        if result is not None or not findings.fatal:
+            FAILURES.append(f"{name}: malformed inventory accepted")
+        else:
+            print(f"  ok  {name}")
+    findings = checker.Findings()
+    if checker._select_ruleset([branch, tag, push], "branch", policy, findings) != branch or findings.items:
+        FAILURES.append("valid unrelated push ruleset rejected")
+    else:
+        print("  ok  valid unrelated push ruleset")
 
 
 def main():

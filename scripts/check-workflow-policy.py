@@ -1747,16 +1747,19 @@ def check_hardening_audit_lifecycle(root, workflows, findings):
             )
 
 
-def gh_api(path, findings, where, manual=False):
+def gh_api(path, findings, where, manual=False, *, paginate=False):
     def unreadable(message):
         if manual:
             findings.manual_unverified(where, message)
         else:
             findings.skip(where, message)
 
+    command = ["gh", "api", path]
+    if paginate:
+        command.extend(["--paginate", "--slurp"])
     try:
         completed = subprocess.run(
-            ["gh", "api", path], capture_output=True, text=True, timeout=60, check=False)
+            command, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError) as error:
         unreadable(f"live readback unavailable: {error}")
         return None
@@ -1764,15 +1767,27 @@ def gh_api(path, findings, where, manual=False):
         unreadable(f"live readback failed ({completed.stderr.strip()[:200]})")
         return None
     try:
-        return json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
-        unreadable(f"live readback returned non-JSON: {error}")
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        findings.add("LIVE_READBACK_MALFORMED", where, "successful readback returned invalid JSON")
         return None
+    # A successful response with invalid data is not an unreadable admin
+    # control. It must fail even when manual or live-skip coverage is allowed.
+    if paginate:
+        if (not isinstance(payload, list) or not payload or
+                any(not isinstance(page, list) for page in payload)):
+            findings.add("LIVE_READBACK_MALFORMED", where, "expected paginated JSON arrays")
+            return None
+        return [entry for page in payload for entry in page]
+    if not isinstance(payload, dict):
+        findings.add("LIVE_READBACK_MALFORMED", where, "expected a JSON object")
+        return None
+    return payload
 
 
 def check_live(repo, policy, findings):
     manual = set((policy.get("manual_live_readbacks") or {}).keys())
-    rulesets = gh_api(f"repos/{repo}/rulesets", findings, "rulesets")
+    rulesets = gh_api(f"repos/{repo}/rulesets", findings, "rulesets", paginate=True)
     if rulesets is not None:
         for target in ("branch", "tag"):
             summary = _select_ruleset(rulesets, target, policy, findings)
@@ -1803,7 +1818,8 @@ def check_live(repo, policy, findings):
         manual="actions/permissions" in manual,
     )
     expected = policy["actions_policy"]
-    if actions is not None and actions.get("sha_pinning_required") != expected["sha_pinning_required"]:
+    if actions is not None and (type(actions.get("sha_pinning_required")) is not bool or
+                                actions["sha_pinning_required"] != expected["sha_pinning_required"]):
         findings.add("ACTIONS_POLICY_DRIFT", "actions/permissions",
                      f"sha_pinning_required={actions.get('sha_pinning_required')}, "
                      f"expected {expected['sha_pinning_required']}")
@@ -1816,25 +1832,34 @@ def check_live(repo, policy, findings):
     )
     if workflow_permissions is not None:
         for key in ("default_workflow_permissions", "can_approve_pull_request_reviews"):
-            if workflow_permissions.get(key) != expected[key]:
+            if (type(workflow_permissions.get(key)) is not type(expected[key]) or
+                    workflow_permissions[key] != expected[key]):
                 findings.add("ACTIONS_POLICY_DRIFT", "actions/permissions/workflow",
                              f"{key}={workflow_permissions.get(key)}, expected {expected[key]}")
 
 
 def _select_ruleset(rulesets, target, policy, findings):
     expected = policy[f"{target}_ruleset"]
+    # GitHub repository ruleset target kinds: branch, tag and push.
+    # A well-formed unrelated push ruleset is not a branch/tag candidate.
     if not isinstance(rulesets, list) or any(
-            not isinstance(item, dict) for item in rulesets):
+            not isinstance(item, dict) or
+            item.get("target") not in ("branch", "tag", "push") or
+            type(item.get("id")) is not int or item["id"] <= 0 or
+            not isinstance(item.get("name"), str) or not item["name"].strip()
+            for item in rulesets):
         findings.add("RULESET_DRIFT", "rulesets", "malformed ruleset inventory")
         return None
-    candidates = [item for item in rulesets if item.get("target") == target]
+    if len({item["id"] for item in rulesets}) != len(rulesets):
+        findings.add("RULESET_DRIFT", "rulesets", "duplicate ruleset identity")
+        return None
+    candidates = [item for item in rulesets if item["target"] == target]
     if len(candidates) != 1:
         findings.add("RULESET_MISSING" if not candidates else "RULESET_DRIFT",
                      "rulesets", f"expected exactly one {target} ruleset")
         return None
     summary = candidates[0]
-    if (summary.get("name") != expected.get("name") or
-            type(summary.get("id")) is not int or summary["id"] <= 0):
+    if summary["name"] != expected["name"]:
         findings.add("RULESET_DRIFT", "rulesets", f"{target} ruleset identity drift")
         return None
     return summary
