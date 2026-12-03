@@ -10,6 +10,8 @@ fail is not a gate, so the unmutated tree must also pass. Run:
 Exit 0 = all fixtures pass.
 """
 
+import copy
+import importlib.util
 import json
 import os
 import re
@@ -167,8 +169,166 @@ def remove_actionlint_runner_override(root):
     )
 
 
+def live_ruleset_fixtures():
+    # Independent fixture: desired fields and observed API response are
+    # deliberately not generated from the implementation or the live repository.
+    spec = importlib.util.spec_from_file_location("crossinput_policy_checker", CHECKER)
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    policy = {
+        "repository_full_name": "fixture/crossinput",
+        "protected_branch": "main",
+        "branch_ruleset": {
+            "name": "Fixture main", "enforcement": "active", "allow_bypass_actors": False,
+            "required_rule_types": ["deletion", "non_fast_forward", "required_linear_history",
+                                    "pull_request", "required_status_checks"],
+            "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
+            "required_reviewers": [], "require_code_owner_review": False,
+            "require_last_push_approval": False, "required_review_thread_resolution": True,
+            "require_extra_approval_for_unattributed_changes": True,
+            "allowed_merge_methods": ["squash"], "strict_required_status_checks_policy": False,
+            "do_not_enforce_on_create": False,
+        },
+        "tag_ruleset": {
+            "name": "Fixture tags", "enforcement": "active", "allow_bypass_actors": False,
+            "ref_pattern": "refs/tags/v*", "required_rule_types": ["deletion", "update"],
+        },
+        "required_status_checks": [{"context": "Fixture Gate", "integration_id": 42}],
+        "manual_live_readbacks": {"rulesets/branch/bypass_actors": "admin",
+                                  "rulesets/tag/bypass_actors": "admin"},
+    }
+    branch = {
+        "id": 71, "name": "Fixture main", "target": "branch", "source_type": "Repository",
+        "source": "fixture/crossinput", "enforcement": "active", "bypass_actors": [],
+        "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+        "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
+                  {"type": "required_linear_history"},
+                  {"type": "pull_request", "parameters": {
+                      "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
+                      "required_reviewers": [], "require_code_owner_review": False,
+                      "require_last_push_approval": False, "required_review_thread_resolution": True,
+                      "require_extra_approval_for_unattributed_changes": True,
+                      "allowed_merge_methods": ["squash"]}},
+                  {"type": "required_status_checks", "parameters": {
+                      "strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
+                      "required_status_checks": [{"context": "Fixture Gate", "integration_id": 42}]}}],
+    }
+    tag = {
+        "id": 72, "name": "Fixture tags", "target": "tag", "source_type": "Repository",
+        "source": "fixture/crossinput", "enforcement": "active", "bypass_actors": [],
+        "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
+        "rules": [{"type": "deletion"}, {"type": "update"}],
+    }
+
+    def observe(name, target, original, mutate, code=None):
+        current = copy.deepcopy(original)
+        mutate(current)
+        findings = checker.Findings()
+        checker._evaluate_ruleset(current, {"id": original["id"]}, target, policy, findings, name)
+        codes = [item[0] for item in findings.items]
+        if code is None:
+            good = not codes
+        elif code == "MANUAL_UNVERIFIED":
+            good = codes == [code] and not findings.fatal
+        else:
+            good = code in codes and bool(findings.fatal)
+        if not good:
+            FAILURES.append(f"{name}: expected {code}, got {findings.items}")
+        else:
+            print(f"  ok  {name}")
+
+    for target, original in (("branch", branch), ("tag", tag)):
+        observe(f"{target} clean readback", target, original, lambda r: None)
+        observe(f"{target} omitted bypass", target, original,
+                lambda r: r.pop("bypass_actors"), "MANUAL_UNVERIFIED")
+        for field, wrong in (("id", 99), ("name", "other"), ("source", "other/repo"),
+                             ("source_type", "Organization"), ("target", "other"),
+                             ("enforcement", "disabled")):
+            observe(f"{target} wrong {field}", target, original,
+                    lambda r, key=field, value=wrong: r.update({key: value}), "RULESET_DRIFT")
+        for wrong in (None, {}, [{"actor_id": 3}]):
+            observe(f"{target} observable bad bypass {wrong}", target, original,
+                    lambda r, value=wrong: r.update(bypass_actors=value), "RULESET_BYPASS")
+        observe(f"{target} missing excludes", target, original,
+                lambda r: r["conditions"]["ref_name"].pop("exclude"), "RULESET_DRIFT")
+        observe(f"{target} broad scope", target, original,
+                lambda r: r["conditions"]["ref_name"]["include"].append("refs/heads/other"),
+                "RULESET_DRIFT")
+        observe(f"{target} duplicate rule", target, original,
+                lambda r: r["rules"].append(r["rules"][0]), "RULESET_DRIFT")
+        observe(f"{target} malformed rule", target, original,
+                lambda r: r["rules"].append(None), "RULESET_DRIFT")
+        observe(f"{target} missing rule", target, original,
+                lambda r: r["rules"].pop(0), "RULESET_DRIFT")
+
+    review = branch["rules"][3]["parameters"]
+    for field, wrong in (("required_approving_review_count", 1),
+                         ("dismiss_stale_reviews_on_push", False),
+                         ("required_reviewers", [{"id": 7}]),
+                         ("require_code_owner_review", True),
+                         ("require_last_push_approval", True),
+                         ("required_review_thread_resolution", False),
+                         ("require_extra_approval_for_unattributed_changes", False),
+                         ("allowed_merge_methods", ["merge"])):
+        assert field in review
+        observe(f"wrong review {field}", "branch", branch,
+                lambda r, key=field, value=wrong: r["rules"][3]["parameters"].update({key: value}),
+                "RULESET_DRIFT")
+        observe(f"missing review {field}", "branch", branch,
+                lambda r, key=field: r["rules"][3]["parameters"].pop(key), "RULESET_DRIFT")
+    for field in ("strict_required_status_checks_policy", "do_not_enforce_on_create"):
+        observe(f"wrong status {field}", "branch", branch,
+                lambda r, key=field: r["rules"][4]["parameters"].update({key: True}), "RULESET_DRIFT")
+        observe(f"missing status {field}", "branch", branch,
+                lambda r, key=field: r["rules"][4]["parameters"].pop(key), "RULESET_DRIFT")
+    for index in (3, 4):
+        observe(f"missing parameters {index}", "branch", branch,
+                lambda r, i=index: r["rules"][i].pop("parameters"), "RULESET_DRIFT")
+    for wrong in (None, 43, "42", True):
+        observe(f"wrong producer {wrong}", "branch", branch,
+                lambda r, value=wrong: r["rules"][4]["parameters"]["required_status_checks"][0].update(integration_id=value),
+                "RULESET_DRIFT")
+    observe("missing producer", "branch", branch,
+            lambda r: r["rules"][4]["parameters"]["required_status_checks"][0].pop("integration_id"),
+            "RULESET_DRIFT")
+    observe("duplicate status context", "branch", branch,
+            lambda r: r["rules"][4]["parameters"]["required_status_checks"].append(
+                {"context": "Fixture Gate", "integration_id": 42}), "RULESET_DRIFT")
+    observe("malformed status context", "branch", branch,
+            lambda r: r["rules"][4]["parameters"]["required_status_checks"].append(None), "RULESET_DRIFT")
+    observe("missing required context", "branch", branch,
+            lambda r: r["rules"][4]["parameters"].update(required_status_checks=[]),
+            "RULESET_CHECK_MISSING")
+    observe("unexpected required context", "branch", branch,
+            lambda r: r["rules"][4]["parameters"]["required_status_checks"].append(
+                {"context": "Extra", "integration_id": 42}), "RULESET_CHECK_STALE")
+
+    for name, inventory in (("missing", []), ("ambiguous", [branch, branch]),
+                            ("wrong identity", [{**branch, "name": "other"}]),
+                            ("malformed", [None])):
+        findings = checker.Findings()
+        result = checker._select_ruleset(inventory, "branch", policy, findings)
+        if result is not None or not findings.fatal:
+            FAILURES.append(f"{name} ruleset inventory accepted")
+        else:
+            print(f"  ok  {name} ruleset inventory")
+    findings = checker.Findings()
+    if checker._select_ruleset([branch, tag], "branch", policy, findings) != branch or findings.items:
+        FAILURES.append("valid ruleset inventory rejected")
+    else:
+        print("  ok  valid ruleset inventory")
+
+
 def main():
     baseline()
+    live_ruleset_fixtures()
+
+    case("required check producer policy must be explicit",
+         lambda root: policy_edit(root, lambda policy: policy["required_status_checks"][0].pop("integration_id")),
+         "RULESET_POLICY")
+    case("required review fields must be explicit",
+         lambda root: policy_edit(root, lambda policy: policy["branch_ruleset"].pop("required_review_thread_resolution")),
+         "RULESET_POLICY")
 
     positive_case(
         "ephemeral workflow with lifecycle metadata",
