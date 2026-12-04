@@ -1580,6 +1580,8 @@ MANUAL_LIVE_READBACKS = {
     "codeql",
     "actions/permissions",
     "actions/permissions/workflow",
+    "rulesets/branch/bypass_actors",
+    "rulesets/tag/bypass_actors",
 }
 
 
@@ -1745,16 +1747,19 @@ def check_hardening_audit_lifecycle(root, workflows, findings):
             )
 
 
-def gh_api(path, findings, where, manual=False):
+def gh_api(path, findings, where, manual=False, *, paginate=False):
     def unreadable(message):
         if manual:
             findings.manual_unverified(where, message)
         else:
             findings.skip(where, message)
 
+    command = ["gh", "api", path]
+    if paginate:
+        command.extend(["--paginate", "--slurp"])
     try:
         completed = subprocess.run(
-            ["gh", "api", path], capture_output=True, text=True, timeout=60, check=False)
+            command, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError) as error:
         unreadable(f"live readback unavailable: {error}")
         return None
@@ -1762,20 +1767,32 @@ def gh_api(path, findings, where, manual=False):
         unreadable(f"live readback failed ({completed.stderr.strip()[:200]})")
         return None
     try:
-        return json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
-        unreadable(f"live readback returned non-JSON: {error}")
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        findings.add("LIVE_READBACK_MALFORMED", where, "successful readback returned invalid JSON")
         return None
+    # A successful response with invalid data is not an unreadable admin
+    # control. It must fail even when manual or live-skip coverage is allowed.
+    if paginate:
+        if (not isinstance(payload, list) or not payload or
+                any(not isinstance(page, list) for page in payload)):
+            findings.add("LIVE_READBACK_MALFORMED", where, "expected paginated JSON arrays")
+            return None
+        return [entry for page in payload for entry in page]
+    if not isinstance(payload, dict):
+        findings.add("LIVE_READBACK_MALFORMED", where, "expected a JSON object")
+        return None
+    return payload
 
 
 def check_live(repo, policy, findings):
     manual = set((policy.get("manual_live_readbacks") or {}).keys())
-    rulesets = gh_api(f"repos/{repo}/rulesets", findings, "rulesets")
+    rulesets = gh_api(f"repos/{repo}/rulesets", findings, "rulesets", paginate=True)
     if rulesets is not None:
-        branch = next((item for item in rulesets if item.get("target") == "branch"), None)
-        tag = next((item for item in rulesets if item.get("target") == "tag"), None)
-        _check_branch_ruleset(repo, branch, policy, findings)
-        _check_tag_ruleset(repo, tag, policy, findings)
+        for target in ("branch", "tag"):
+            summary = _select_ruleset(rulesets, target, policy, findings)
+            if summary is not None:
+                _check_live_ruleset(repo, summary, target, policy, findings)
 
     default_setup = gh_api(
         f"repos/{repo}/code-scanning/default-setup",
@@ -1801,7 +1818,8 @@ def check_live(repo, policy, findings):
         manual="actions/permissions" in manual,
     )
     expected = policy["actions_policy"]
-    if actions is not None and actions.get("sha_pinning_required") != expected["sha_pinning_required"]:
+    if actions is not None and (type(actions.get("sha_pinning_required")) is not bool or
+                                actions["sha_pinning_required"] != expected["sha_pinning_required"]):
         findings.add("ACTIONS_POLICY_DRIFT", "actions/permissions",
                      f"sha_pinning_required={actions.get('sha_pinning_required')}, "
                      f"expected {expected['sha_pinning_required']}")
@@ -1814,83 +1832,183 @@ def check_live(repo, policy, findings):
     )
     if workflow_permissions is not None:
         for key in ("default_workflow_permissions", "can_approve_pull_request_reviews"):
-            if workflow_permissions.get(key) != expected[key]:
+            if (type(workflow_permissions.get(key)) is not type(expected[key]) or
+                    workflow_permissions[key] != expected[key]):
                 findings.add("ACTIONS_POLICY_DRIFT", "actions/permissions/workflow",
                              f"{key}={workflow_permissions.get(key)}, expected {expected[key]}")
 
 
-def _check_branch_ruleset(repo, summary, policy, findings):
-    expected = policy["branch_ruleset"]
-    if summary is None:
-        findings.add("RULESET_MISSING", "rulesets",
-                     f"no branch ruleset protects refs/heads/{policy['protected_branch']}")
-        return
-    ruleset = gh_api(f"repos/{repo}/rulesets/{summary['id']}", findings, "rulesets/branch")
+def _select_ruleset(rulesets, target, policy, findings):
+    expected = policy[f"{target}_ruleset"]
+    # GitHub repository ruleset target kinds: branch, tag and push.
+    # A well-formed unrelated push ruleset is not a branch/tag candidate.
+    if not isinstance(rulesets, list) or any(
+            not isinstance(item, dict) or
+            item.get("target") not in ("branch", "tag", "push") or
+            type(item.get("id")) is not int or item["id"] <= 0 or
+            not isinstance(item.get("name"), str) or not item["name"].strip()
+            for item in rulesets):
+        findings.add("RULESET_DRIFT", "rulesets", "malformed ruleset inventory")
+        return None
+    if len({item["id"] for item in rulesets}) != len(rulesets):
+        findings.add("RULESET_DRIFT", "rulesets", "duplicate ruleset identity")
+        return None
+    candidates = [item for item in rulesets if item["target"] == target]
+    if len(candidates) != 1:
+        findings.add("RULESET_MISSING" if not candidates else "RULESET_DRIFT",
+                     "rulesets", f"expected exactly one {target} ruleset")
+        return None
+    summary = candidates[0]
+    if summary["name"] != expected["name"]:
+        findings.add("RULESET_DRIFT", "rulesets", f"{target} ruleset identity drift")
+        return None
+    return summary
+
+
+_REVIEW_FIELDS = {
+    "required_approving_review_count": int,
+    "dismiss_stale_reviews_on_push": bool,
+    "required_reviewers": list,
+    "require_code_owner_review": bool,
+    "require_last_push_approval": bool,
+    "required_review_thread_resolution": bool,
+    "require_extra_approval_for_unattributed_changes": bool,
+    "allowed_merge_methods": list,
+}
+_STATUS_FIELDS = {
+    "strict_required_status_checks_policy": bool,
+    "do_not_enforce_on_create": bool,
+}
+
+
+def check_ruleset_policy(policy, findings):
+    where = ".github/hardening-policy.json"
+    for target in ("branch", "tag"):
+        expected = policy.get(f"{target}_ruleset")
+        if not isinstance(expected, dict):
+            findings.add("RULESET_POLICY", where, f"missing {target} ruleset policy")
+            continue
+        if (not isinstance(expected.get("name"), str) or not expected["name"] or
+                expected.get("enforcement") != "active" or
+                expected.get("allow_bypass_actors") is not False):
+            findings.add("RULESET_POLICY", where, f"invalid {target} ruleset identity/protection")
+        types = expected.get("required_rule_types")
+        if (not isinstance(types, list) or not types or
+                any(not isinstance(item, str) or not item for item in types) or
+                len(set(types)) != len(types)):
+            findings.add("RULESET_POLICY", where, f"invalid {target} required rules")
+        if target == "branch":
+            for field, kind in {**_REVIEW_FIELDS, **_STATUS_FIELDS}.items():
+                if type(expected.get(field)) is not kind:
+                    findings.add("RULESET_POLICY", where, f"missing/malformed {field}")
+            if (expected.get("allowed_merge_methods") != ["squash"] or
+                    expected.get("required_review_thread_resolution") is not True or
+                    expected.get("require_extra_approval_for_unattributed_changes") is not True):
+                findings.add("RULESET_POLICY", where, "required merge/review protections drifted")
+    required = policy.get("required_status_checks")
+    if not isinstance(required, list) or not required or any(
+            not isinstance(entry, dict) or
+            not isinstance(entry.get("context"), str) or not entry["context"] or
+            type(entry.get("integration_id")) is not int or entry["integration_id"] <= 0
+            for entry in required):
+        findings.add("RULESET_POLICY", where, "required check producer must be explicit")
+    elif len({entry["context"] for entry in required}) != len(required):
+        findings.add("RULESET_POLICY", where, "duplicate required check contexts")
+
+
+def _check_live_ruleset(repo, summary, target, policy, findings):
+    ruleset = gh_api(f"repos/{repo}/rulesets/{summary['id']}", findings, f"rulesets/{target}")
     if ruleset is None:
         return
     where = f"ruleset {summary['id']}"
-    if ruleset.get("enforcement") != expected["enforcement"]:
-        findings.add("RULESET_DRIFT", where, f"enforcement={ruleset.get('enforcement')}")
-    if ruleset.get("bypass_actors") and not expected["allow_bypass_actors"]:
-        findings.add("RULESET_BYPASS", where,
-                     f"{len(ruleset['bypass_actors'])} bypass actor(s) configured")
-    includes = (ruleset.get("conditions") or {}).get("ref_name", {}).get("include") or []
-    if f"refs/heads/{policy['protected_branch']}" not in includes:
-        findings.add("RULESET_DRIFT", where, f"ref conditions {includes} no longer cover main")
-
-    rules = {rule["type"]: rule.get("parameters") or {} for rule in ruleset.get("rules") or []}
-    for rule_type in expected["required_rule_types"]:
-        if rule_type not in rules:
-            findings.add("RULESET_DRIFT", where, f"missing rule {rule_type!r}")
-
-    pull_request = rules.get("pull_request") or {}
-    if pull_request:
-        if sorted(pull_request.get("allowed_merge_methods") or []) != sorted(
-                expected["allowed_merge_methods"]):
-            findings.add("RULESET_DRIFT", where,
-                         f"allowed_merge_methods={pull_request.get('allowed_merge_methods')}")
-        if pull_request.get("require_extra_approval_for_unattributed_changes") != expected[
-                "require_extra_approval_for_unattributed_changes"]:
-            findings.add("RULESET_DRIFT", where,
-                         "require_extra_approval_for_unattributed_changes drifted")
-
-    status_checks = rules.get("required_status_checks") or {}
-    if status_checks:
-        if status_checks.get("strict_required_status_checks_policy") != expected[
-                "strict_required_status_checks_policy"]:
-            findings.add("RULESET_DRIFT", where, "strict required status checks policy drifted")
-        live = {check["context"] for check in status_checks.get("required_status_checks") or []}
-        declared = {entry["context"] for entry in policy["required_status_checks"]}
-        for context in sorted(declared - live):
-            findings.add("RULESET_CHECK_MISSING", where,
-                         f"required context {context!r} is declared in policy but not enforced")
-        for context in sorted(live - declared):
-            findings.add("RULESET_CHECK_STALE", where,
-                         f"ruleset requires {context!r}, which no declared workflow job produces")
+    _evaluate_ruleset(ruleset, summary, target, policy, findings, where)
 
 
-def _check_tag_ruleset(repo, summary, policy, findings):
-    expected = policy["tag_ruleset"]
-    if summary is None:
-        findings.add("RULESET_MISSING", "rulesets",
-                     f"no tag ruleset protects {expected['ref_pattern']}")
+def _evaluate_ruleset(ruleset, summary, target, policy, findings, where):
+    expected = policy[f"{target}_ruleset"]
+
+    def drift(message):
+        findings.add("RULESET_DRIFT", where, message)
+
+    if not isinstance(ruleset, dict):
+        drift("malformed ruleset detail")
         return
-    ruleset = gh_api(f"repos/{repo}/rulesets/{summary['id']}", findings, "rulesets/tag")
-    if ruleset is None:
+    identity = {
+        "id": summary["id"],
+        "name": expected["name"],
+        "target": target,
+        "source_type": "Repository",
+        "source": policy["repository_full_name"],
+        "enforcement": expected["enforcement"],
+    }
+    for field, value in identity.items():
+        if type(ruleset.get(field)) is not type(value) or ruleset[field] != value:
+            drift(f"ruleset {field} drift")
+    if "bypass_actors" not in ruleset:
+        control = f"rulesets/{target}/bypass_actors"
+        if control in policy["manual_live_readbacks"]:
+            findings.manual_unverified(control, "bypass_actors omitted; retain administrative readback proof")
+        else:
+            drift("bypass_actors omitted without manual coverage")
+    elif ruleset["bypass_actors"] != []:
+        findings.add("RULESET_BYPASS", where, "nonempty or malformed bypass_actors")
+
+    ref = (f"refs/heads/{policy['protected_branch']}" if target == "branch"
+           else expected["ref_pattern"])
+    conditions = ruleset.get("conditions")
+    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
+    if (not isinstance(ref_name, dict) or ref_name.get("include") != [ref] or
+            ref_name.get("exclude") != []):
+        drift("exact ref scope drift or missing include/exclude")
+
+    observed = ruleset.get("rules")
+    if not isinstance(observed, list) or any(
+            not isinstance(rule, dict) or not isinstance(rule.get("type"), str)
+            for rule in observed):
+        drift("malformed rules")
         return
-    where = f"ruleset {summary['id']}"
-    if ruleset.get("enforcement") != expected["enforcement"]:
-        findings.add("RULESET_DRIFT", where, f"enforcement={ruleset.get('enforcement')}")
-    if ruleset.get("bypass_actors") and not expected["allow_bypass_actors"]:
-        findings.add("RULESET_BYPASS", where,
-                     f"{len(ruleset['bypass_actors'])} bypass actor(s) configured")
-    includes = (ruleset.get("conditions") or {}).get("ref_name", {}).get("include") or []
-    if expected["ref_pattern"] not in includes:
-        findings.add("RULESET_DRIFT", where, f"ref conditions {includes} no longer cover v* tags")
-    rules = {rule["type"] for rule in ruleset.get("rules") or []}
-    for rule_type in expected["required_rule_types"]:
-        if rule_type not in rules:
-            findings.add("RULESET_DRIFT", where, f"missing rule {rule_type!r}")
+    rules = {rule["type"]: rule for rule in observed}
+    if len(rules) != len(observed):
+        drift("duplicate rule types")
+    if set(rules) != set(expected["required_rule_types"]):
+        drift("required rule inventory drift")
+    if target != "branch":
+        return
+
+    def compare_fields(rule_type, fields):
+        params = rules.get(rule_type, {}).get("parameters")
+        if not isinstance(params, dict):
+            drift(f"{rule_type} parameters missing or malformed")
+            return None
+        for field, kind in fields.items():
+            if (type(expected.get(field)) is not kind or
+                    type(params.get(field)) is not kind or params[field] != expected[field]):
+                drift(f"{rule_type}.{field} drift or missing field")
+        return params
+
+    compare_fields("pull_request", _REVIEW_FIELDS)
+    status = compare_fields("required_status_checks", _STATUS_FIELDS)
+    if status is None:
+        return
+    live = status.get("required_status_checks")
+    if not isinstance(live, list) or any(
+            not isinstance(entry, dict) or not isinstance(entry.get("context"), str)
+            or not entry["context"] for entry in live):
+        drift("required checks missing or malformed")
+        return
+    declared = {entry["context"]: entry["integration_id"]
+                for entry in policy["required_status_checks"]}
+    actual = {entry["context"]: entry.get("integration_id") for entry in live}
+    if len(actual) != len(live):
+        drift("duplicate required check context")
+    for context in sorted(declared.keys() - actual.keys()):
+        findings.add("RULESET_CHECK_MISSING", where, f"required context {context!r} absent")
+    for context in sorted(actual.keys() - declared.keys()):
+        findings.add("RULESET_CHECK_STALE", where, f"unexpected required context {context!r}")
+    for context in declared.keys() & actual.keys():
+        if type(actual[context]) is not int or actual[context] != declared[context]:
+            drift(f"required check {context!r} integration_id drift or missing binding")
+
 
 
 def main():
@@ -1933,11 +2051,15 @@ def main():
     check_android_seed_contract(workflows, findings)
     check_android_dependency_submission_contract(workflows, findings)
     check_manual_live_readback_policy(policy, findings)
+    check_ruleset_policy(policy, findings)
     check_hardening_audit_lifecycle(args.root, workflows, findings)
     check_release_provenance(args.root, workflows, policy, findings)
     check_release_codeql_security(args.root, workflows, policy, findings)
-    if args.live:
-        check_live(args.repo, policy, findings)
+    if args.live and not findings.fatal:
+        if args.repo != policy.get("repository_full_name"):
+            findings.add("RULESET_POLICY", "repository", "live repository differs from policy owner")
+        else:
+            check_live(args.repo, policy, findings)
 
     if not findings.items:
         print(f"hardening policy OK: {len(workflows)} workflow(s), "

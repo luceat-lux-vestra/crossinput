@@ -78,9 +78,13 @@ The scheduled detector does not receive a permanent administration PAT. Exact me
 
 The owned drift issue now also has a complete lifecycle: a non-clean detector creates/reopens/updates it, while a later clean detector records recovery and closes it. Static policy validation and a negative fixture prevent either the manual-readback inventory or recovery-close path from silently disappearing.
 
+## Current amended execution and live readback contract
+
+The 2026-09-28 five-component aggregation above is historical. The current gate inventory and CI graph have seven components, including macOS 15 packaged compatibility and Dependency submission PR validation. Native `strict_required_status_checks_policy=false` does not waive exact current-composition review or required CI. The existing verifier requires explicit main/tag identity, exact include/exclude scope, rule inventory, review/status creation fields and the required producer binding. Omitted bypass fields on readable rulesets are `MANUAL_UNVERIFIED`; an observed nonempty or malformed value fails. Missing producer binding fails. This extends the existing scheduled/manual audit without adding permissions or a parallel gate. Full scheduled/manual CodeQL and release evidence remain separate from selective read-only PR runtime compatibility. Physical-device evidence remains separately required by its owning ADR/task; governance-only source changes claim no physical verification.
+
 ## Exit criteria
 
-- exact final PR HEAD passes `Merge Gate`, with all five internal validation components successful;
+- exact final PR HEAD passes `Merge Gate`, with every current internal validation component successful (the canonical inventory is `.github/hardening-policy.json`);
 - actionlint and zizmor both pass the real workflows and fail the negative control;
 - Dependency Review behavior is observed and its live prerequisite is classified;
 - hardening audit remains able to detect repository-policy drift;

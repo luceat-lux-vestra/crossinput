@@ -39,7 +39,8 @@
           "job": "dependencyReview",
           "name": "Dependency Review"
         }
-      ]
+      ],
+      "integration_id": 15368
     }
   ],
   "protected_branch": "main",
@@ -57,7 +58,15 @@
       "required_linear_history",
       "pull_request",
       "required_status_checks"
-    ]
+    ],
+    "name": "Protect main",
+    "required_approving_review_count": 0,
+    "dismiss_stale_reviews_on_push": true,
+    "required_reviewers": [],
+    "require_code_owner_review": false,
+    "require_last_push_approval": false,
+    "required_review_thread_resolution": true,
+    "do_not_enforce_on_create": false
   },
   "tag_ruleset": {
     "ref_pattern": "refs/tags/v*",
@@ -66,7 +75,8 @@
     "required_rule_types": [
       "deletion",
       "update"
-    ]
+    ],
+    "name": "Protect v release tags"
   },
   "codeql_authority": "custom-workflow",
   "actions_policy": {
@@ -155,7 +165,9 @@
   "manual_live_readbacks": {
     "codeql": "CodeQL default-setup administration state requires repository administration read authority; custom CodeQL workflow remains the checked-in authority.",
     "actions/permissions": "Repository Actions execution policy is an administration surface; scheduled low-privilege audit records it as manual-unverified when unreadable.",
-    "actions/permissions/workflow": "Default GITHUB_TOKEN workflow permissions are an administration surface; scheduled low-privilege audit records them as manual-unverified when unreadable."
+    "actions/permissions/workflow": "Default GITHUB_TOKEN workflow permissions are an administration surface; scheduled low-privilege audit records them as manual-unverified when unreadable.",
+    "rulesets/branch/bypass_actors": "Omitted bypass_actors on an otherwise readable main ruleset requires administrative proof; an explicit malformed or nonempty value fails.",
+    "rulesets/tag/bypass_actors": "Omitted bypass_actors on an otherwise readable immutable tag ruleset requires administrative proof; an explicit malformed or nonempty value fails."
   },
   "release_codeql_security": {
     "stage": "B: PR CodeQL retired after exact-main manual 4-language PASS #38524071347",
