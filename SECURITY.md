@@ -43,9 +43,9 @@ unverified (#304).
   checks, and re-verifies tag, commit and asset identity after publication. An
   inconclusive release lookup aborts rather than creating or mutating a release.
 
-CI never satisfies the ADR-0012 physical-device evidence gate. The audit checks that the
-evidence analyzers and verifiers are present and unbroken; acceptance of a device cycle
-remains a real-hardware activity tracked in issue #68.
+CI never satisfies the ADR-0012 physical-device evidence gate. The Evidence & Tooling
+Validation CI component checks the evidence analyzers and verifiers; acceptance of a
+device cycle remains a real-hardware activity tracked in issue #68.
 
 ## Security principles (linked to AGENTS.md hard rules)
 
