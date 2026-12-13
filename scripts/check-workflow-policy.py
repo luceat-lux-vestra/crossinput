@@ -6,15 +6,6 @@ fail open, and is every workflow pinned and least-privilege?".
 
     python3 scripts/check-workflow-policy.py
 
-Live mode additionally reads the actual GitHub configuration through `gh` and
-compares it with the same policy file.
-
-    python3 scripts/check-workflow-policy.py --live
-
-Exit codes: 0 = no findings, 1 = findings, 2 = the audit itself could not run
-(unparsable workflow, missing policy). Live readbacks that cannot be performed
-are reported as SKIPPED findings rather than being treated as a pass; use
---allow-live-skip to keep those non-fatal.
 """
 
 import argparse
@@ -22,7 +13,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
@@ -57,20 +47,6 @@ class Findings:
 
     def add(self, code, where, message):
         self.items.append((code, where, message))
-
-    def skip(self, where, message):
-        self.items.append(("SKIPPED", where, message))
-
-    def manual_unverified(self, where, message):
-        self.items.append(("MANUAL_UNVERIFIED", where, message))
-
-    @property
-    def fatal(self):
-        return [
-            item for item in self.items
-            if item[0] not in {"SKIPPED", "MANUAL_UNVERIFIED"}
-        ]
-
 
 def load_workflows(root):
     directory = os.path.join(root, ".github", "workflows")
@@ -1576,45 +1552,6 @@ def check_release_codeql_security(root, workflows, policy, findings):
             findings.add("RELEASE_CODEQL_TESTS", "ci.yml:scripts", f"missing required offline negative fixture: {cmd}")
 
 
-MANUAL_LIVE_READBACKS = {
-    "codeql",
-    "actions/permissions",
-    "actions/permissions/workflow",
-    "rulesets/branch/bypass_actors",
-    "rulesets/tag/bypass_actors",
-}
-
-
-def check_manual_live_readback_policy(policy, findings):
-    configured = policy.get("manual_live_readbacks")
-    if not isinstance(configured, dict):
-        findings.add(
-            "LIVE_READBACK_POLICY",
-            ".github/hardening-policy.json",
-            "manual_live_readbacks must be an object naming every admin-only readback",
-        )
-        return
-
-    actual = set(configured)
-    missing = MANUAL_LIVE_READBACKS - actual
-    unexpected = actual - MANUAL_LIVE_READBACKS
-    if missing or unexpected:
-        findings.add(
-            "LIVE_READBACK_POLICY",
-            ".github/hardening-policy.json",
-            f"manual live-readback inventory drifted; missing={sorted(missing)}, "
-            f"unexpected={sorted(unexpected)}",
-        )
-
-    for name, reason in configured.items():
-        if not isinstance(reason, str) or not reason.strip():
-            findings.add(
-                "LIVE_READBACK_POLICY",
-                ".github/hardening-policy.json",
-                f"manual live readback {name!r} requires a non-empty rationale",
-            )
-
-
 def check_release_provenance(root, workflows, policy, findings):
     expected = policy.get("release_provenance")
     if not expected:
@@ -1703,168 +1640,6 @@ def check_release_provenance(root, workflows, policy, findings):
         findings.add("RELEASE_ATTESTATION_ORDER", filename,
                      "artifact verification must precede attestation, and attestation must precede release mutation")
 
-def check_hardening_audit_lifecycle(root, workflows, findings):
-    workflow = workflows.get("hardening-audit.yml")
-    if workflow is None:
-        findings.add("AUDIT_RECOVERY", "hardening-audit.yml", "missing hardening audit workflow")
-        return
-
-    report = (workflow.get("jobs") or {}).get("report")
-    if report is None:
-        findings.add("AUDIT_RECOVERY", "hardening-audit.yml:report", "missing report job")
-        return
-
-    if str(report.get("if") or "").strip() != "always()":
-        findings.add(
-            "AUDIT_RECOVERY",
-            "hardening-audit.yml:report",
-            "report job must run on both drift and recovery",
-        )
-
-    permissions = report.get("permissions") or {}
-    if permissions.get("issues") != "write":
-        findings.add(
-            "AUDIT_RECOVERY",
-            "hardening-audit.yml:report",
-            "recovery reporter must isolate issues: write at job scope",
-        )
-
-    path = os.path.join(root, ".github", "workflows", "hardening-audit.yml")
-    with open(path, "r", encoding="utf-8") as handle:
-        text = handle.read()
-    required = (
-        "DETECT_RESULT: ${{ needs.detect.result }}",
-        "if (process.env.DETECT_RESULT === 'success')",
-        "Hardening audit recovered",
-        "state: 'closed'",
-    )
-    for fragment in required:
-        if fragment not in text:
-            findings.add(
-                "AUDIT_RECOVERY",
-                "hardening-audit.yml:report",
-                f"owned-issue recovery contract missing: {fragment}",
-            )
-
-
-def gh_api(path, findings, where, manual=False, *, paginate=False):
-    def unreadable(message):
-        if manual:
-            findings.manual_unverified(where, message)
-        else:
-            findings.skip(where, message)
-
-    command = ["gh", "api", path]
-    if paginate:
-        command.extend(["--paginate", "--slurp"])
-    try:
-        completed = subprocess.run(
-            command, capture_output=True, text=True, timeout=60, check=False)
-    except (OSError, subprocess.SubprocessError) as error:
-        unreadable(f"live readback unavailable: {error}")
-        return None
-    if completed.returncode != 0:
-        unreadable(f"live readback failed ({completed.stderr.strip()[:200]})")
-        return None
-    try:
-        payload = json.loads(completed.stdout)
-    except json.JSONDecodeError:
-        findings.add("LIVE_READBACK_MALFORMED", where, "successful readback returned invalid JSON")
-        return None
-    # A successful response with invalid data is not an unreadable admin
-    # control. It must fail even when manual or live-skip coverage is allowed.
-    if paginate:
-        if (not isinstance(payload, list) or not payload or
-                any(not isinstance(page, list) for page in payload)):
-            findings.add("LIVE_READBACK_MALFORMED", where, "expected paginated JSON arrays")
-            return None
-        return [entry for page in payload for entry in page]
-    if not isinstance(payload, dict):
-        findings.add("LIVE_READBACK_MALFORMED", where, "expected a JSON object")
-        return None
-    return payload
-
-
-def check_live(repo, policy, findings):
-    manual = set((policy.get("manual_live_readbacks") or {}).keys())
-    rulesets = gh_api(f"repos/{repo}/rulesets", findings, "rulesets", paginate=True)
-    if rulesets is not None:
-        for target in ("branch", "tag"):
-            summary = _select_ruleset(rulesets, target, policy, findings)
-            if summary is not None:
-                _check_live_ruleset(repo, summary, target, policy, findings)
-
-    default_setup = gh_api(
-        f"repos/{repo}/code-scanning/default-setup",
-        findings,
-        "codeql",
-        manual="codeql" in manual,
-    )
-    if default_setup is not None:
-        state = default_setup.get("state")
-        authority = policy["codeql_authority"]
-        if authority == "custom-workflow" and state != "not-configured":
-            findings.add("CODEQL_DUPLICATE_AUTHORITY", "code-scanning/default-setup",
-                         f"default setup is {state!r} while the custom workflow is the declared "
-                         f"authority; both would analyse the same code")
-        if authority == "default-setup" and state != "configured":
-            findings.add("CODEQL_AUTHORITY", "code-scanning/default-setup",
-                         f"default setup is {state!r} but policy names it the authority")
-
-    actions = gh_api(
-        f"repos/{repo}/actions/permissions",
-        findings,
-        "actions/permissions",
-        manual="actions/permissions" in manual,
-    )
-    expected = policy["actions_policy"]
-    if actions is not None and (type(actions.get("sha_pinning_required")) is not bool or
-                                actions["sha_pinning_required"] != expected["sha_pinning_required"]):
-        findings.add("ACTIONS_POLICY_DRIFT", "actions/permissions",
-                     f"sha_pinning_required={actions.get('sha_pinning_required')}, "
-                     f"expected {expected['sha_pinning_required']}")
-
-    workflow_permissions = gh_api(
-        f"repos/{repo}/actions/permissions/workflow",
-        findings,
-        "actions/permissions/workflow",
-        manual="actions/permissions/workflow" in manual,
-    )
-    if workflow_permissions is not None:
-        for key in ("default_workflow_permissions", "can_approve_pull_request_reviews"):
-            if (type(workflow_permissions.get(key)) is not type(expected[key]) or
-                    workflow_permissions[key] != expected[key]):
-                findings.add("ACTIONS_POLICY_DRIFT", "actions/permissions/workflow",
-                             f"{key}={workflow_permissions.get(key)}, expected {expected[key]}")
-
-
-def _select_ruleset(rulesets, target, policy, findings):
-    expected = policy[f"{target}_ruleset"]
-    # GitHub repository ruleset target kinds: branch, tag and push.
-    # A well-formed unrelated push ruleset is not a branch/tag candidate.
-    if not isinstance(rulesets, list) or any(
-            not isinstance(item, dict) or
-            item.get("target") not in ("branch", "tag", "push") or
-            type(item.get("id")) is not int or item["id"] <= 0 or
-            not isinstance(item.get("name"), str) or not item["name"].strip()
-            for item in rulesets):
-        findings.add("RULESET_DRIFT", "rulesets", "malformed ruleset inventory")
-        return None
-    if len({item["id"] for item in rulesets}) != len(rulesets):
-        findings.add("RULESET_DRIFT", "rulesets", "duplicate ruleset identity")
-        return None
-    candidates = [item for item in rulesets if item["target"] == target]
-    if len(candidates) != 1:
-        findings.add("RULESET_MISSING" if not candidates else "RULESET_DRIFT",
-                     "rulesets", f"expected exactly one {target} ruleset")
-        return None
-    summary = candidates[0]
-    if summary["name"] != expected["name"]:
-        findings.add("RULESET_DRIFT", "rulesets", f"{target} ruleset identity drift")
-        return None
-    return summary
-
-
 _REVIEW_FIELDS = {
     "required_approving_review_count": int,
     "dismiss_stale_reviews_on_push": bool,
@@ -1916,111 +1691,10 @@ def check_ruleset_policy(policy, findings):
         findings.add("RULESET_POLICY", where, "duplicate required check contexts")
 
 
-def _check_live_ruleset(repo, summary, target, policy, findings):
-    ruleset = gh_api(f"repos/{repo}/rulesets/{summary['id']}", findings, f"rulesets/{target}")
-    if ruleset is None:
-        return
-    where = f"ruleset {summary['id']}"
-    _evaluate_ruleset(ruleset, summary, target, policy, findings, where)
-
-
-def _evaluate_ruleset(ruleset, summary, target, policy, findings, where):
-    expected = policy[f"{target}_ruleset"]
-
-    def drift(message):
-        findings.add("RULESET_DRIFT", where, message)
-
-    if not isinstance(ruleset, dict):
-        drift("malformed ruleset detail")
-        return
-    identity = {
-        "id": summary["id"],
-        "name": expected["name"],
-        "target": target,
-        "source_type": "Repository",
-        "source": policy["repository_full_name"],
-        "enforcement": expected["enforcement"],
-    }
-    for field, value in identity.items():
-        if type(ruleset.get(field)) is not type(value) or ruleset[field] != value:
-            drift(f"ruleset {field} drift")
-    if "bypass_actors" not in ruleset:
-        control = f"rulesets/{target}/bypass_actors"
-        if control in policy["manual_live_readbacks"]:
-            findings.manual_unverified(control, "bypass_actors omitted; retain administrative readback proof")
-        else:
-            drift("bypass_actors omitted without manual coverage")
-    elif ruleset["bypass_actors"] != []:
-        findings.add("RULESET_BYPASS", where, "nonempty or malformed bypass_actors")
-
-    ref = (f"refs/heads/{policy['protected_branch']}" if target == "branch"
-           else expected["ref_pattern"])
-    conditions = ruleset.get("conditions")
-    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
-    if (not isinstance(ref_name, dict) or ref_name.get("include") != [ref] or
-            ref_name.get("exclude") != []):
-        drift("exact ref scope drift or missing include/exclude")
-
-    observed = ruleset.get("rules")
-    if not isinstance(observed, list) or any(
-            not isinstance(rule, dict) or not isinstance(rule.get("type"), str)
-            for rule in observed):
-        drift("malformed rules")
-        return
-    rules = {rule["type"]: rule for rule in observed}
-    if len(rules) != len(observed):
-        drift("duplicate rule types")
-    if set(rules) != set(expected["required_rule_types"]):
-        drift("required rule inventory drift")
-    if target != "branch":
-        return
-
-    def compare_fields(rule_type, fields):
-        params = rules.get(rule_type, {}).get("parameters")
-        if not isinstance(params, dict):
-            drift(f"{rule_type} parameters missing or malformed")
-            return None
-        for field, kind in fields.items():
-            if (type(expected.get(field)) is not kind or
-                    type(params.get(field)) is not kind or params[field] != expected[field]):
-                drift(f"{rule_type}.{field} drift or missing field")
-        return params
-
-    compare_fields("pull_request", _REVIEW_FIELDS)
-    status = compare_fields("required_status_checks", _STATUS_FIELDS)
-    if status is None:
-        return
-    live = status.get("required_status_checks")
-    if not isinstance(live, list) or any(
-            not isinstance(entry, dict) or not isinstance(entry.get("context"), str)
-            or not entry["context"] for entry in live):
-        drift("required checks missing or malformed")
-        return
-    declared = {entry["context"]: entry["integration_id"]
-                for entry in policy["required_status_checks"]}
-    actual = {entry["context"]: entry.get("integration_id") for entry in live}
-    if len(actual) != len(live):
-        drift("duplicate required check context")
-    for context in sorted(declared.keys() - actual.keys()):
-        findings.add("RULESET_CHECK_MISSING", where, f"required context {context!r} absent")
-    for context in sorted(actual.keys() - declared.keys()):
-        findings.add("RULESET_CHECK_STALE", where, f"unexpected required context {context!r}")
-    for context in declared.keys() & actual.keys():
-        if type(actual[context]) is not int or actual[context] != declared[context]:
-            drift(f"required check {context!r} integration_id drift or missing binding")
-
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))))
-    parser.add_argument("--live", action="store_true",
-                        help="also read the live GitHub configuration through `gh`")
-    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY",
-                                                         "luceat-lux-vestra/crossinput"))
-    parser.add_argument("--allow-live-skip", action="store_true",
-                        help="treat unreachable live readbacks as reported-but-non-fatal")
     args = parser.parse_args()
 
     policy_path = os.path.join(args.root, ".github", "hardening-policy.json")
@@ -2050,17 +1724,9 @@ def main():
     check_codeql_pr_runtime_contract(workflows, findings)
     check_android_seed_contract(workflows, findings)
     check_android_dependency_submission_contract(workflows, findings)
-    check_manual_live_readback_policy(policy, findings)
     check_ruleset_policy(policy, findings)
-    check_hardening_audit_lifecycle(args.root, workflows, findings)
     check_release_provenance(args.root, workflows, policy, findings)
     check_release_codeql_security(args.root, workflows, policy, findings)
-    if args.live and not findings.fatal:
-        if args.repo != policy.get("repository_full_name"):
-            findings.add("RULESET_POLICY", "repository", "live repository differs from policy owner")
-        else:
-            check_live(args.repo, policy, findings)
-
     if not findings.items:
         print(f"hardening policy OK: {len(workflows)} workflow(s), "
               f"{len(policy['required_status_checks'])} required context(s)")
@@ -2068,26 +1734,9 @@ def main():
 
     for code, where, message in findings.items:
         print(f"{code}: {where}: {message}")
+    print(f"\n{len(findings.items)} workflow policy finding(s)", file=sys.stderr)
+    return 1
 
-    skipped = sum(1 for code, _, _ in findings.items if code == "SKIPPED")
-    manual = sum(1 for code, _, _ in findings.items if code == "MANUAL_UNVERIFIED")
-    if findings.fatal:
-        print(
-            f"\n{len(findings.fatal)} hardening finding(s), "
-            f"{skipped} unexpected skipped readback(s), "
-            f"{manual} manual-unverified readback(s)",
-            file=sys.stderr,
-        )
-        return 1
-    if skipped and not args.allow_live_skip:
-        print(f"\n{skipped} unexpected live readback(s) could not be performed", file=sys.stderr)
-        return 1
-    if manual:
-        print(
-            f"\n{manual} admin-only live readback(s) remain MANUAL_UNVERIFIED; "
-            "this run does not claim those controls as live-proven."
-        )
-    return 0
 
 
 if __name__ == "__main__":

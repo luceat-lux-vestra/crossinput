@@ -12,7 +12,6 @@
         ".github/workflows/android-dependency-submission.yml",
         ".github/workflows/ci.yml",
         ".github/workflows/codeql.yml",
-        ".github/workflows/hardening-audit.yml",
         ".github/workflows/issue-labeler.yml",
         ".github/workflows/pr-labeler.yml",
         ".github/workflows/release.yml"

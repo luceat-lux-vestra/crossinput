@@ -16,11 +16,13 @@ Use GitHub's private vulnerability reporting feature for this repository (Securi
 The machine-checkable half of these controls lives in
 `.github/hardening-policy.json` and is enforced by
 `scripts/check-workflow-policy.py`, which runs in the internal `Evidence & Tooling
-Validation` component and weekly via `.github/workflows/hardening-audit.yml`
-(static plus a live readback of rulesets, CodeQL setup and Actions policy).
+Validation` component. Recurring repository hardening audit is retired (#307).
+Inspect relevant live rulesets, CodeQL setup and Actions policy directly on
+settings changes and at merge/release preflight; missing admin evidence remains
+unverified (#304).
 
 - **Required check on `main`:** `Merge Gate`. The active ruleset requires this single
-  aggregate context strictly, has no bypass actors, requires review-thread resolution, and
+  aggregate context without native strict base freshness, requires review-thread resolution, and
   allows squash-only merges. `Merge Gate` is produced by `ci.yml` and fails unless all
   seven internal components succeed: `macOS App Build + Test`, `macOS 15 Packaged App Compatibility`,
   `Android Helper Build + Test`, `Documentation Validation`, `Evidence & Tooling Validation`,

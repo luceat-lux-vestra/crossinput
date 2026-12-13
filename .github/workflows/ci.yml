@@ -398,7 +398,7 @@ jobs:
           ./actionlint --version
       - name: "Repository hardening policy (workflows vs .github/hardening-policy.json)"
         if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
-        # Static, offline half of the drift audit: required-context producers,
+        # Static workflow policy: required-context producers,
         # action pinning, least privilege, and trust boundaries. Kept in an
         # always-present required job so a new workflow-security context cannot
         # itself become an optional, silently-skipped check.
