@@ -296,8 +296,9 @@ def main():
     case("docs-only runtime guard cannot disappear",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             "if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}",
-             "if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}",
+             "      - name: Swift Build\n"
+             "        if: ${{ steps.scope.outputs.docs_only != 'true' }}",
+             "      - name: Swift Build",
              1),
          "CI_SCOPE_POLICY")
 
@@ -317,8 +318,8 @@ def main():
     # Workflow-wide write permission instead of a job-scoped one.
     case("top-level write permission",
          lambda root: edit(workflow(root, "ci.yml"),
-                           "permissions:\n  actions: read # Needed to inspect the canonical exact-SHA ci.yml workflow run.\n  contents: read\n",
-                           "permissions:\n  actions: read # Needed to inspect the canonical exact-SHA ci.yml workflow run.\n  contents: write\n"),
+                           "permissions:\n  contents: read\n",
+                           "permissions:\n  contents: write\n"),
          "PERM_TOP_LEVEL_WRITE")
 
     case("undeclared job write permission",
@@ -356,10 +357,8 @@ def main():
     case("shell injection from PR title",
          lambda root: edit(workflow(root, "ci.yml"),
                            '      - name: "bash -n"\n'
-                           "        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}\n"
                            '        run: |\n',
                            '      - name: "bash -n"\n'
-                           "        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}\n"
                            '        run: |\n'
                            '          echo "${{ github.event.pull_request.title }}"\n'),
          "TRUST_SHELL_INJECTION")
