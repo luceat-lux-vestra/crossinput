@@ -26,7 +26,6 @@ CONTROL_PATHS = {
     "scripts/trusted-dependency-submission-validation.py",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
-    "scripts/test-fast-evidence.py",
 }
 
 

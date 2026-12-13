@@ -1,8 +1,8 @@
 {
   "_comment": [
     "Canonical, machine-checkable repository hardening policy for Ampersand/CrossInput.",
-    "scripts/check-workflow-policy.py enforces this statically in CI and, with --live,",
-    "compares it against the actual GitHub ruleset / security configuration.",
+    "scripts/check-workflow-policy.py enforces static workflow constraints in CI.",
+    "Review live GitHub settings directly on relevant changes and merge/release preflight.",
     "Changing anything here is a deliberate control change and must be reviewed as such."
   ],
   "required_status_checks": [
@@ -101,9 +101,6 @@
     "issue-labeler.yml": [
       "issues"
     ],
-    "hardening-audit.yml": [
-      "issues"
-    ],
     "android-dependency-submission.yml": [
       "contents"
     ]
@@ -164,8 +161,8 @@
   },
   "manual_live_readbacks": {
     "codeql": "CodeQL default-setup administration state requires repository administration read authority; custom CodeQL workflow remains the checked-in authority.",
-    "actions/permissions": "Repository Actions execution policy is an administration surface; scheduled low-privilege audit records it as manual-unverified when unreadable.",
-    "actions/permissions/workflow": "Default GITHUB_TOKEN workflow permissions are an administration surface; scheduled low-privilege audit records them as manual-unverified when unreadable.",
+    "actions/permissions": "Repository Actions execution policy is an administration surface; direct administrative readback is required; missing evidence is unverified.",
+    "actions/permissions/workflow": "Default GITHUB_TOKEN workflow permissions are an administration surface; direct administrative readback is required; missing evidence is unverified.",
     "rulesets/branch/bypass_actors": "Omitted bypass_actors on an otherwise readable main ruleset requires administrative proof; an explicit malformed or nonempty value fails.",
     "rulesets/tag/bypass_actors": "Omitted bypass_actors on an otherwise readable immutable tag ruleset requires administrative proof; an explicit malformed or nonempty value fails."
   },

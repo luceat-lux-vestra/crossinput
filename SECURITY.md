@@ -16,11 +16,13 @@ Use GitHub's private vulnerability reporting feature for this repository (Securi
 The machine-checkable half of these controls lives in
 `.github/hardening-policy.json` and is enforced by
 `scripts/check-workflow-policy.py`, which runs in the internal `Evidence & Tooling
-Validation` component and weekly via `.github/workflows/hardening-audit.yml`
-(static plus a live readback of rulesets, CodeQL setup and Actions policy).
+Validation` component. Recurring repository hardening audit is retired (#307).
+Inspect relevant live rulesets, CodeQL setup and Actions policy directly on
+settings changes and at merge/release preflight; missing admin evidence remains
+unverified (#304).
 
 - **Required check on `main`:** `Merge Gate`. The active ruleset requires this single
-  aggregate context strictly, has no bypass actors, requires review-thread resolution, and
+  aggregate context without native strict base freshness, requires review-thread resolution, and
   allows squash-only merges. `Merge Gate` is produced by `ci.yml` and fails unless all
   seven internal components succeed: `macOS App Build + Test`, `macOS 15 Packaged App Compatibility`,
   `Android Helper Build + Test`, `Documentation Validation`, `Evidence & Tooling Validation`,
@@ -30,7 +32,7 @@ Validation` component and weekly via `.github/workflows/hardening-audit.yml`
   official action-managed bundle. CodeQL 2.27.1 restored support for the maintained
   Kotlin 2.4.20 compiler path; no external `tools:` override is permitted. GitHub's
   CodeQL *default setup* is intentionally left `not-configured`; enabling it would create
-  a competing authority, and the hardening policy rejects that drift.
+  a competing authority. The static checker validates declared authority and workflow presence; direct live CodeQL setup readback must detect an administrator enabling default setup. Missing privileged readback remains unverified.
 - **Actions policy:** repository settings require full-SHA action pins, the default
   workflow token is read-only, and workflows may not approve pull requests. Write
   permissions are job-scoped and enumerated in `.github/hardening-policy.json`.
@@ -41,9 +43,9 @@ Validation` component and weekly via `.github/workflows/hardening-audit.yml`
   checks, and re-verifies tag, commit and asset identity after publication. An
   inconclusive release lookup aborts rather than creating or mutating a release.
 
-CI never satisfies the ADR-0012 physical-device evidence gate. The audit checks that the
-evidence analyzers and verifiers are present and unbroken; acceptance of a device cycle
-remains a real-hardware activity tracked in issue #68.
+CI never satisfies the ADR-0012 physical-device evidence gate. The Evidence & Tooling
+Validation CI component checks the evidence analyzers and verifiers; acceptance of a
+device cycle remains a real-hardware activity tracked in issue #68.
 
 ## Security principles (linked to AGENTS.md hard rules)
 

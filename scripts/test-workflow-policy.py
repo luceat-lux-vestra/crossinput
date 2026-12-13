@@ -10,8 +10,6 @@ fail is not a gate, so the unmutated tree must also pass. Run:
 Exit 0 = all fixtures pass.
 """
 
-import copy
-import importlib.util
 import json
 import os
 import re
@@ -19,7 +17,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -170,257 +167,43 @@ def remove_actionlint_runner_override(root):
     )
 
 
-def live_ruleset_fixtures():
-    # Independent fixture: desired fields and observed API response are
-    # deliberately not generated from the implementation or the live repository.
-    spec = importlib.util.spec_from_file_location("crossinput_policy_checker", CHECKER)
-    checker = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(checker)
-    policy = {
-        "repository_full_name": "fixture/crossinput",
-        "protected_branch": "main",
-        "branch_ruleset": {
-            "name": "Fixture main", "enforcement": "active", "allow_bypass_actors": False,
-            "required_rule_types": ["deletion", "non_fast_forward", "required_linear_history",
-                                    "pull_request", "required_status_checks"],
-            "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
-            "required_reviewers": [], "require_code_owner_review": False,
-            "require_last_push_approval": False, "required_review_thread_resolution": True,
-            "require_extra_approval_for_unattributed_changes": True,
-            "allowed_merge_methods": ["squash"], "strict_required_status_checks_policy": False,
-            "do_not_enforce_on_create": False,
-        },
-        "tag_ruleset": {
-            "name": "Fixture tags", "enforcement": "active", "allow_bypass_actors": False,
-            "ref_pattern": "refs/tags/v*", "required_rule_types": ["deletion", "update"],
-        },
-        "required_status_checks": [{"context": "Fixture Gate", "integration_id": 42}],
-        "manual_live_readbacks": {"rulesets/branch/bypass_actors": "admin",
-                                  "rulesets/tag/bypass_actors": "admin"},
-    }
-    branch = {
-        "id": 71, "name": "Fixture main", "target": "branch", "source_type": "Repository",
-        "source": "fixture/crossinput", "enforcement": "active", "bypass_actors": [],
-        "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
-        "rules": [{"type": "deletion"}, {"type": "non_fast_forward"},
-                  {"type": "required_linear_history"},
-                  {"type": "pull_request", "parameters": {
-                      "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
-                      "required_reviewers": [], "require_code_owner_review": False,
-                      "require_last_push_approval": False, "required_review_thread_resolution": True,
-                      "require_extra_approval_for_unattributed_changes": True,
-                      "allowed_merge_methods": ["squash"]}},
-                  {"type": "required_status_checks", "parameters": {
-                      "strict_required_status_checks_policy": False, "do_not_enforce_on_create": False,
-                      "required_status_checks": [{"context": "Fixture Gate", "integration_id": 42}]}}],
-    }
-    tag = {
-        "id": 72, "name": "Fixture tags", "target": "tag", "source_type": "Repository",
-        "source": "fixture/crossinput", "enforcement": "active", "bypass_actors": [],
-        "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": []}},
-        "rules": [{"type": "deletion"}, {"type": "update"}],
-    }
+def gate_behavior():
+    # Exercise the actual verdict rather than freezing shell implementation details.
+    sys.path.insert(0, os.path.join(HERE, "lib"))
+    import workflow_yaml
 
-    def observe(name, target, original, mutate, code=None):
-        current = copy.deepcopy(original)
-        mutate(current)
-        findings = checker.Findings()
-        checker._evaluate_ruleset(current, {"id": original["id"]}, target, policy, findings, name)
-        codes = [item[0] for item in findings.items]
-        if code is None:
-            good = not codes
-        elif code == "MANUAL_UNVERIFIED":
-            good = codes == [code] and not findings.fatal
-        else:
-            good = code in codes and bool(findings.fatal)
-        if not good:
-            FAILURES.append(f"{name}: expected {code}, got {findings.items}")
-        else:
-            print(f"  ok  {name}")
+    gate = workflow_yaml.load_file(workflow(ROOT, "ci.yml"))["jobs"]["mergeGate"]
+    step = gate["steps"][0]
+    names = {}
+    for variable, expression in step["env"].items():
+        match = re.fullmatch(
+            r"\$\{\{\s*needs(?:\['([^']+)'\]|\.([\w-]+))\.result\s*\}\}", expression
+        )
+        if not match:
+            FAILURES.append(f"Merge Gate: unrecognized result binding {variable}")
+            return
+        names[variable] = match.group(1) or match.group(2)
+    if set(names.values()) != set(gate["needs"]) or len(names) != len(gate["needs"]):
+        FAILURES.append("Merge Gate: every dependency must supply one result")
+        return
 
-    for target, original in (("branch", branch), ("tag", tag)):
-        observe(f"{target} clean readback", target, original, lambda r: None)
-        observe(f"{target} omitted bypass", target, original,
-                lambda r: r.pop("bypass_actors"), "MANUAL_UNVERIFIED")
-        for field, wrong in (("id", 99), ("name", "other"), ("source", "other/repo"),
-                             ("source_type", "Organization"), ("target", "other"),
-                             ("enforcement", "disabled")):
-            observe(f"{target} wrong {field}", target, original,
-                    lambda r, key=field, value=wrong: r.update({key: value}), "RULESET_DRIFT")
-        for wrong in (None, {}, [{"actor_id": 3}]):
-            observe(f"{target} observable bad bypass {wrong}", target, original,
-                    lambda r, value=wrong: r.update(bypass_actors=value), "RULESET_BYPASS")
-        observe(f"{target} missing excludes", target, original,
-                lambda r: r["conditions"]["ref_name"].pop("exclude"), "RULESET_DRIFT")
-        observe(f"{target} broad scope", target, original,
-                lambda r: r["conditions"]["ref_name"]["include"].append("refs/heads/other"),
-                "RULESET_DRIFT")
-        observe(f"{target} duplicate rule", target, original,
-                lambda r: r["rules"].append(r["rules"][0]), "RULESET_DRIFT")
-        observe(f"{target} malformed rule", target, original,
-                lambda r: r["rules"].append(None), "RULESET_DRIFT")
-        observe(f"{target} missing rule", target, original,
-                lambda r: r["rules"].pop(0), "RULESET_DRIFT")
-
-    review = branch["rules"][3]["parameters"]
-    for field, wrong in (("required_approving_review_count", 1),
-                         ("dismiss_stale_reviews_on_push", False),
-                         ("required_reviewers", [{"id": 7}]),
-                         ("require_code_owner_review", True),
-                         ("require_last_push_approval", True),
-                         ("required_review_thread_resolution", False),
-                         ("require_extra_approval_for_unattributed_changes", False),
-                         ("allowed_merge_methods", ["merge"])):
-        assert field in review
-        observe(f"wrong review {field}", "branch", branch,
-                lambda r, key=field, value=wrong: r["rules"][3]["parameters"].update({key: value}),
-                "RULESET_DRIFT")
-        observe(f"missing review {field}", "branch", branch,
-                lambda r, key=field: r["rules"][3]["parameters"].pop(key), "RULESET_DRIFT")
-    for field in ("strict_required_status_checks_policy", "do_not_enforce_on_create"):
-        observe(f"wrong status {field}", "branch", branch,
-                lambda r, key=field: r["rules"][4]["parameters"].update({key: True}), "RULESET_DRIFT")
-        observe(f"missing status {field}", "branch", branch,
-                lambda r, key=field: r["rules"][4]["parameters"].pop(key), "RULESET_DRIFT")
-    for index in (3, 4):
-        observe(f"missing parameters {index}", "branch", branch,
-                lambda r, i=index: r["rules"][i].pop("parameters"), "RULESET_DRIFT")
-    for wrong in (None, 43, "42", True):
-        observe(f"wrong producer {wrong}", "branch", branch,
-                lambda r, value=wrong: r["rules"][4]["parameters"]["required_status_checks"][0].update(integration_id=value),
-                "RULESET_DRIFT")
-    observe("missing producer", "branch", branch,
-            lambda r: r["rules"][4]["parameters"]["required_status_checks"][0].pop("integration_id"),
-            "RULESET_DRIFT")
-    observe("duplicate status context", "branch", branch,
-            lambda r: r["rules"][4]["parameters"]["required_status_checks"].append(
-                {"context": "Fixture Gate", "integration_id": 42}), "RULESET_DRIFT")
-    observe("malformed status context", "branch", branch,
-            lambda r: r["rules"][4]["parameters"]["required_status_checks"].append(None), "RULESET_DRIFT")
-    observe("missing required context", "branch", branch,
-            lambda r: r["rules"][4]["parameters"].update(required_status_checks=[]),
-            "RULESET_CHECK_MISSING")
-    observe("unexpected required context", "branch", branch,
-            lambda r: r["rules"][4]["parameters"]["required_status_checks"].append(
-                {"context": "Extra", "integration_id": 42}), "RULESET_CHECK_STALE")
-
-    for name, inventory in (("missing", []), ("ambiguous", [branch, branch]),
-                            ("wrong identity", [{**branch, "name": "other"}]),
-                            ("malformed", [None])):
-        findings = checker.Findings()
-        result = checker._select_ruleset(inventory, "branch", policy, findings)
-        if result is not None or not findings.fatal:
-            FAILURES.append(f"{name} ruleset inventory accepted")
-        else:
-            print(f"  ok  {name} ruleset inventory")
-    findings = checker.Findings()
-    if checker._select_ruleset([branch, tag], "branch", policy, findings) != branch or findings.items:
-        FAILURES.append("valid ruleset inventory rejected")
-    else:
-        print("  ok  valid ruleset inventory")
-
-    # Exercise the real API decoder and its consumers together, not a mocked
-    # gh_api return value. Include multi-page inventory and a legitimate push
-    # ruleset to distinguish missing evidence from an unrelated control.
-    policy["codeql_authority"] = "custom-workflow"
-    policy["actions_policy"] = {
-        "sha_pinning_required": True,
-        "default_workflow_permissions": "read",
-        "can_approve_pull_request_reviews": False,
-    }
-    policy["manual_live_readbacks"].update({
-        "codeql": "admin", "actions/permissions": "admin",
-        "actions/permissions/workflow": "admin",
-    })
-    repo = policy["repository_full_name"]
-    inventory_path = f"repos/{repo}/rulesets"
-    branch_path = f"{inventory_path}/{branch['id']}"
-    tag_path = f"{inventory_path}/{tag['id']}"
-    codeql_path = f"repos/{repo}/code-scanning/default-setup"
-    actions_path = f"repos/{repo}/actions/permissions"
-    token_path = f"{actions_path}/workflow"
-    push = {"id": 73, "name": "Fixture push", "target": "push"}
-    pages = [[branch, push], [tag]]
-    responses = {
-        inventory_path: pages,
-        branch_path: branch,
-        tag_path: tag,
-        codeql_path: {"state": "not-configured"},
-        actions_path: {"sha_pinning_required": True},
-        token_path: {"default_workflow_permissions": "read",
-                     "can_approve_pull_request_reviews": False},
-    }
-
-    def readback(name, path=None, value=None, *, raw=None, error=False, expected=None):
-        calls = []
-
-        def fake_run(command, **kwargs):
-            endpoint = command[2]
-            calls.append(command)
-            if endpoint not in responses:
-                raise AssertionError(f"unexpected endpoint {endpoint}")
-            if endpoint == path and error:
-                return subprocess.CompletedProcess(command, 1, "", "permission denied")
-            payload = value if endpoint == path else responses[endpoint]
-            output = raw if endpoint == path and raw is not None else json.dumps(payload)
-            return subprocess.CompletedProcess(command, 0, output, "")
-
-        findings = checker.Findings()
-        with patch.object(checker.subprocess, "run", side_effect=fake_run):
-            checker.check_live(repo, policy, findings)
-        codes = [item[0] for item in findings.items]
-        good = (not codes if expected is None else
-                codes == [expected] and
-                bool(findings.fatal) == (expected not in ("SKIPPED", "MANUAL_UNVERIFIED")))
-        if not good or calls[0] != ["gh", "api", inventory_path, "--paginate", "--slurp"]:
-            FAILURES.append(f"{name}: expected {expected}, got {findings.items}; calls={calls}")
-        else:
-            print(f"  ok  {name}")
-
-    readback("complete paginated live readback")
-    for path in responses:
-        readback(f"successful null {path}", path, None, expected="LIVE_READBACK_MALFORMED")
-        readback(f"successful scalar {path}", path, 1, expected="LIVE_READBACK_MALFORMED")
-        readback(f"successful invalid JSON {path}", path, raw="{", expected="LIVE_READBACK_MALFORMED")
-    for path in (branch_path, tag_path, codeql_path, actions_path, token_path):
-        readback(f"successful array {path}", path, [], expected="LIVE_READBACK_MALFORMED")
-    for path in (inventory_path, branch_path, tag_path):
-        readback(f"required read unavailable {path}", path, error=True, expected="SKIPPED")
-    for path in (codeql_path, actions_path, token_path):
-        readback(f"admin read unavailable {path}", path, error=True, expected="MANUAL_UNVERIFIED")
-    for bad in ([], [None], {}, [branch, tag]):
-        readback(f"invalid pagination shape {bad!r}", inventory_path, bad,
-                 expected="LIVE_READBACK_MALFORMED")
-    readback("integer not boolean for Actions permission", actions_path,
-             {"sha_pinning_required": 1}, expected="ACTIONS_POLICY_DRIFT")
-    readback("integer not boolean for workflow permission", token_path,
-             {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": 0},
-             expected="ACTIONS_POLICY_DRIFT")
-
-    for name, entry in (
-            ("empty entry", {}),
-            ("missing target", {"id": 74, "name": "Other"}),
-            ("unknown target", {"id": 74, "name": "Other", "target": "other"}),
-            ("malformed target", {"id": 74, "name": "Other", "target": []}),
-            ("invalid id", {"id": True, "name": "Other", "target": "push"}),
-            ("missing name", {"id": 74, "target": "push"}),
-            ("duplicate identity across targets", {**push, "id": branch["id"]})):
-        findings = checker.Findings()
-        result = checker._select_ruleset([branch, tag, entry], "branch", policy, findings)
-        if result is not None or not findings.fatal:
-            FAILURES.append(f"{name}: malformed inventory accepted")
-        else:
-            print(f"  ok  {name}")
-    findings = checker.Findings()
-    if checker._select_ruleset([branch, tag, push], "branch", policy, findings) != branch or findings.items:
-        FAILURES.append("valid unrelated push ruleset rejected")
-    else:
-        print("  ok  valid unrelated push ruleset")
+    success = dict.fromkeys(names, "success")
+    cases = [("all success", success, True)]
+    for variable in names:
+        for result in ("failure", "cancelled", "skipped", ""):
+            cases.append((f"{variable}={result!r}", {**success, variable: result}, False))
+    for label, results, expected in cases:
+        env = {**os.environ, **results}
+        run = subprocess.run(["bash", "-c", step["run"]], env=env,
+                             capture_output=True, text=True, check=False)
+        if (run.returncode == 0) != expected:
+            FAILURES.append(f"Merge Gate {label}: unexpected exit {run.returncode}")
+    print(f"  exercised {len(cases)} Merge Gate result cases")
 
 
 def main():
     baseline()
-    live_ruleset_fixtures()
+    gate_behavior()
 
     case("required check producer policy must be explicit",
          lambda root: policy_edit(root, lambda policy: policy["required_status_checks"][0].pop("integration_id")),
@@ -548,8 +331,9 @@ def main():
     case("docs-only runtime guard cannot disappear",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             "if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}",
-             "if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}",
+             "      - name: Swift Build\n"
+             "        if: ${{ steps.scope.outputs.docs_only != 'true' }}",
+             "      - name: Swift Build",
              1),
          "CI_SCOPE_POLICY")
 
@@ -569,8 +353,8 @@ def main():
     # Workflow-wide write permission instead of a job-scoped one.
     case("top-level write permission",
          lambda root: edit(workflow(root, "ci.yml"),
-                           "permissions:\n  actions: read # Needed to inspect the canonical exact-SHA ci.yml workflow run.\n  contents: read\n",
-                           "permissions:\n  actions: read # Needed to inspect the canonical exact-SHA ci.yml workflow run.\n  contents: write\n"),
+                           "permissions:\n  contents: read\n",
+                           "permissions:\n  contents: write\n"),
          "PERM_TOP_LEVEL_WRITE")
 
     case("undeclared job write permission",
@@ -608,10 +392,8 @@ def main():
     case("shell injection from PR title",
          lambda root: edit(workflow(root, "ci.yml"),
                            '      - name: "bash -n"\n'
-                           "        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}\n"
                            '        run: |\n',
                            '      - name: "bash -n"\n'
-                           "        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}\n"
                            '        run: |\n'
                            '          echo "${{ github.event.pull_request.title }}"\n'),
          "TRUST_SHELL_INJECTION")
@@ -786,21 +568,6 @@ def main():
              "          predicate: '{}'\n"),
          "RELEASE_ATTESTATION_MODE")
 
-    # Scheduled drift must distinguish known administration-only readbacks
-    # from unexpected infrastructure loss, and its owned issue must recover.
-    case("manual live-readback inventory cannot silently shrink",
-         lambda root: policy_edit(
-             root,
-             lambda policy: policy["manual_live_readbacks"].pop("codeql")),
-         "LIVE_READBACK_POLICY")
-
-    case("hardening drift reporter must retain recovery close",
-         lambda root: edit(
-             workflow(root, "hardening-audit.yml"),
-             "                  ...context.repo, issue_number: owned.number, state: 'closed',\n",
-             "                  ...context.repo, issue_number: owned.number, state: 'open',\n"),
-         "AUDIT_RECOVERY")
-
     # Android dependency graph publisher: generate only from trusted main,
     # only when dependency inputs change, and never write Gradle cache state.
     case("Android dependency publisher cannot run on pull requests",
@@ -959,20 +726,6 @@ def main():
                            "        if: matrix.language == 'swift'\n",
                            "        if: matrix.language == 'java-kotlin'\n"),
          "CODEQL_FULL_MATRIX")
-
-    case("Ready compatibility cannot download omitted reused artifact",
-         lambda root: edit(workflow(root, "ci.yml"),
-                           "      - name: Download macOS 27 packaged candidate\n"
-                           "        if: ${{ needs.macos-app.outputs.docs_only != 'true' && needs.macos-app.outputs.reused_compat != 'true' }}",
-                           "      - name: Download macOS 27 packaged candidate\n"
-                           "        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}"),
-         "CI_FAST_COMPAT_REUSE")
-
-    case("Native reuse requires proven consumer evidence",
-         lambda root: edit(workflow(root, "ci.yml"),
-                           'EXPECTED_JOB="macOS 15 Packaged App Compatibility"',
-                           'EXPECTED_JOB="unrelated job"'),
-         "CI_FAST_COMPAT_REUSE")
 
     # Stage B exact-SHA security evidence and new-Release gate must be regressible.
     case("manual CodeQL trigger is mandatory",

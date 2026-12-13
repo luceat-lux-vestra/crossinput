@@ -5,7 +5,6 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  actions: read # Needed to inspect the canonical exact-SHA ci.yml workflow run.
   contents: read
 
 concurrency:
@@ -22,7 +21,6 @@ jobs:
     timeout-minutes: 20
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
-      reused_compat: ${{ steps.fast-evidence.outputs.reuse }}
     steps:
       - name: Detect documentation-only scope
         id: scope
@@ -67,42 +65,12 @@ jobs:
         if: ${{ steps.scope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; product runtime validation is not applicable."
 
-      - name: Reuse exact-SHA Fast evidence
-        id: fast-evidence
-        if: ${{ steps.scope.outputs.docs_only != 'true' && github.event_name == 'pull_request' && github.event.action == 'ready_for_review' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_JOB: macOS App Build + Test
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          resolver="$RUNNER_TEMP/resolve-fast-evidence.py"
-          if ! gh api \
-            -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/scripts/resolve-fast-evidence.py?ref=$BASE_SHA" \
-            > "$resolver"; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Trusted base Fast-evidence resolver is unavailable; Final will execute the local Fast checks."
-            exit 0
-          fi
-          python3 "$resolver"
-          # The macOS 15 consumer must have passed in the SAME trusted exact-SHA
-          # producer run before we suppress its macOS 27 packaged artifact.
-          if grep -qx 'reuse=true' "$GITHUB_OUTPUT"; then
-            compat_output="$(mktemp)"
-            EXPECTED_JOB="macOS 15 Packaged App Compatibility" GITHUB_OUTPUT="$compat_output" python3 "$resolver"
-            cat "$compat_output" >> "$GITHUB_OUTPUT"
-            rm -f "$compat_output"
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.scope.outputs.docs_only != 'true' }}
         with:
           persist-credentials: false
       - name: Swift Build
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: |
           cd apps/macos
           swift build
@@ -114,19 +82,19 @@ jobs:
           swift test
 
       - name: Package release app
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: bash scripts/package-macos.sh release
 
       - name: Packaged app launch smoke
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: bash scripts/smoke-packaged-app-launch.sh dist/Ampersand.app
 
       - name: Archive packaged app for compatibility smoke
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: tar -C dist -czf "$RUNNER_TEMP/Ampersand.app.tgz" Ampersand.app
 
       - name: Upload packaged app for compatibility smoke
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ampersand-macos27-candidate
@@ -140,35 +108,31 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - name: Reuse proven exact-SHA packaged compatibility
-        if: ${{ needs.macos-app.outputs.reused_compat == 'true' }}
-        run: echo "Exact-SHA macOS 27 and macOS 15 evidence both verified; no duplicate packaged smoke."
-
       - name: Documentation-only fast path
         if: ${{ needs.macos-app.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; packaged app compatibility is not applicable."
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' && needs.macos-app.outputs.reused_compat != 'true' }}
+        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         with:
           persist-credentials: false
 
       - name: Download macOS 27 packaged candidate
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' && needs.macos-app.outputs.reused_compat != 'true' }}
+        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ampersand-macos27-candidate
           path: "${{ runner.temp }}/ampersand-compat"
 
       - name: Extract packaged candidate
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' && needs.macos-app.outputs.reused_compat != 'true' }}
+        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/ampersand-compat/app"
           tar -xzf "$RUNNER_TEMP/ampersand-compat/Ampersand.app.tgz" \
             -C "$RUNNER_TEMP/ampersand-compat/app"
 
       - name: Launch Xcode 27 packaged app on macOS 15
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' && needs.macos-app.outputs.reused_compat != 'true' }}
+        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         run: |
           bash scripts/smoke-packaged-app-launch.sh \
             "$RUNNER_TEMP/ampersand-compat/app/Ampersand.app"
@@ -222,28 +186,6 @@ jobs:
         if: ${{ steps.scope.outputs.docs_only == 'true' }}
         run: echo "Documentation-only change; product runtime validation is not applicable."
 
-      - name: Reuse exact-SHA Fast evidence
-        id: fast-evidence
-        if: ${{ steps.scope.outputs.docs_only != 'true' && github.event_name == 'pull_request' && github.event.action == 'ready_for_review' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_JOB: Android Helper Build + Test
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          resolver="$RUNNER_TEMP/resolve-fast-evidence.py"
-          if ! gh api \
-            -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/scripts/resolve-fast-evidence.py?ref=$BASE_SHA" \
-            > "$resolver"; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Trusted base Fast-evidence resolver is unavailable; Final will execute the local Fast checks."
-            exit 0
-          fi
-          python3 "$resolver"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.scope.outputs.docs_only != 'true' }}
         with:
@@ -281,15 +223,15 @@ jobs:
         if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: bash scripts/setup-android-arm64-build-tools.sh
       - name: Validate Gradle wrapper
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: "Static guard: no input payload in logs"
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         # Fails closed: missing scanner or undetected planted violation breaks
         # the job (the previous inline `rg` call false-greened without ripgrep).
         run: scripts/check-log-guard.sh
       - name: Gradle Build
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: |
           cd android/helper
           chmod +x gradlew
@@ -302,7 +244,7 @@ jobs:
           chmod +x gradlew
           ./gradlew test --console=plain
       - name: Verify Java LTS / Android 17 toolchain
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true') }}
+        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         env:
           JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
         run: scripts/check-android-toolchain.sh
@@ -312,39 +254,14 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     steps:
-      - name: Reuse exact-SHA Fast evidence
-        id: fast-evidence
-        if: ${{ github.event_name == 'pull_request' && github.event.action == 'ready_for_review' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_JOB: Documentation Validation
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          resolver="$RUNNER_TEMP/resolve-fast-evidence.py"
-          if ! gh api \
-            -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/scripts/resolve-fast-evidence.py?ref=$BASE_SHA" \
-            > "$resolver"; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Trusted base Fast-evidence resolver is unavailable; Final will execute the local Fast checks."
-            exit 0
-          fi
-          python3 "$resolver"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         with:
           node-version: "lts/*"
           check-latest: true
       - name: Protocol Document Fixture Validation
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: |
           node protocol/scripts/check-fixtures.mjs
 
@@ -353,34 +270,10 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     steps:
-      - name: Reuse exact-SHA Fast evidence
-        id: fast-evidence
-        if: ${{ github.event_name == 'pull_request' && github.event.action == 'ready_for_review' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          EXPECTED_JOB: Evidence & Tooling Validation
-          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        run: |
-          set -euo pipefail
-          resolver="$RUNNER_TEMP/resolve-fast-evidence.py"
-          if ! gh api \
-            -H 'Accept: application/vnd.github.raw+json' \
-            "repos/$GITHUB_REPOSITORY/contents/scripts/resolve-fast-evidence.py?ref=$BASE_SHA" \
-            > "$resolver"; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Trusted base Fast-evidence resolver is unavailable; Final will execute the local Fast checks."
-            exit 0
-          fi
-          python3 "$resolver"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         with:
           persist-credentials: false
       - name: Setup current Go stable for managed actionlint
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 'stable'
@@ -388,7 +281,6 @@ jobs:
           cache: false
 
       - name: Build managed actionlint
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: |
           set -euo pipefail
           (
@@ -397,38 +289,27 @@ jobs:
           )
           ./actionlint --version
       - name: "Repository hardening policy (workflows vs .github/hardening-policy.json)"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
-        # Static, offline half of the drift audit: required-context producers,
+        # Static workflow policy: required-context producers,
         # action pinning, least privilege, and trust boundaries. Kept in an
         # always-present required job so a new workflow-security context cannot
         # itself become an optional, silently-skipped check.
         run: python3 scripts/check-workflow-policy.py
       - name: "Repository hardening policy fixtures"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/test-workflow-policy.py
       - name: "Latest Java LTS local selection fixtures"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/select-java-lts.py --self-test
-      - name: "Fast evidence resolver fixtures"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
-        run: python3 scripts/test-fast-evidence.py
       - name: "Release CodeQL SARIF negative controls"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/release_codeql_verdict.py --self-test
       - name: "Release CodeQL run identity negative controls"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/release_codeql_gate.py --self-test
 
       - name: "Issue metadata semantics"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: node --test scripts/issue-metadata.test.cjs
       - name: "Run managed actionlint and prepare security negative control"
         id: workflow-security-actionlint
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: bash scripts/check-actions-security.sh
 
       - name: "Run managed zizmor"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           inputs: .github/workflows
@@ -440,7 +321,6 @@ jobs:
 
       - name: "Prove zizmor negative control"
         id: zizmor-negative
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         continue-on-error: true
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
@@ -452,7 +332,6 @@ jobs:
           color: false
 
       - name: "Verify zizmor negative-control finding"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         env:
           ZIZMOR_NEGATIVE_OUTCOME: ${{ steps.zizmor-negative.outcome }}
         shell: bash
@@ -471,28 +350,22 @@ jobs:
       # The on-device drivers are not exercised by any other job; an unbalanced
       # brace here only surfaces at verification time on a real device.
       - name: "bash -n"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: |
           find scripts -name '*.sh' -print0 | xargs -0 -n1 bash -n
       - name: "Semantic input boundary guard"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: python3 scripts/check-input-boundaries.py
       - name: "Issue62 aggregation fixture"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         # Runs the embedded python aggregator from verify-device-issue62.sh
         # against synthetic raw evidence so a NameError/regression in the
         # summary pipeline fails CI instead of surfacing only on a device.
         run: python3 scripts/test-issue62-aggregator.py
       - name: "Issue62 rc-path fixture"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         # The driver must survive a missing result JSON (cxi-stress exit 3
         # writes no JSON) and take the PRECONDITION path instead.
         run: bash scripts/test-issue62-rc-path.sh
       - name: "Evidence sanitizer regression"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         run: bash scripts/test-verify-device-evidence-sanitizer.sh
       - name: "ADR-0012 stability analyzer fixtures"
-        if: ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' || steps.fast-evidence.outputs.reuse != 'true' }}
         # The Level-3 gate computation must not regress: every gate state
         # (PASS / INCOMPLETE / HOLD / FAIL), cycle-credit rules, identity
         # validation, and fail-closed behavior are pinned here.

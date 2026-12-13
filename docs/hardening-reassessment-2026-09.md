@@ -38,7 +38,7 @@ The repository-owned policy checker already catches pinning, permissions, requir
 - full active-workflow scans;
 - an adversarial negative fixture that both tools must reject for the expected reason.
 
-The script runs inside the already-required `Evidence & Tooling Validation` context and the recurring hardening audit. No extra required context or ruleset churn is introduced.
+The script runs inside the already-required `Evidence & Tooling Validation` context (the recurring hardening audit was retired under #307). No extra required context or ruleset churn is introduced.
 
 ## PASS — CodeQL; Java/Kotlin stable coverage restored
 
@@ -80,14 +80,14 @@ The owned drift issue now also has a complete lifecycle: a non-clean detector cr
 
 ## Current amended execution and live readback contract
 
-The 2026-09-28 five-component aggregation above is historical. The current gate inventory and CI graph have seven components, including macOS 15 packaged compatibility and Dependency submission PR validation. Native `strict_required_status_checks_policy=false` does not waive exact current-composition review or required CI. The existing verifier requires explicit main/tag identity, exact include/exclude scope, rule inventory, review/status creation fields and the required producer binding. Omitted bypass fields on readable rulesets are `MANUAL_UNVERIFIED`; an observed nonempty or malformed value fails. Missing producer binding fails. This extends the existing scheduled/manual audit without adding permissions or a parallel gate. Full scheduled/manual CodeQL and release evidence remain separate from selective read-only PR runtime compatibility. Physical-device evidence remains separately required by its owning ADR/task; governance-only source changes claim no physical verification.
+The 2026-09-28 five-component aggregation above is historical. The current gate inventory and CI graph have seven components, including macOS 15 packaged compatibility and Dependency submission PR validation. Native `strict_required_status_checks_policy=false` does not waive exact current-composition review or required CI. The remaining static verifier checks the checked-in policy, not live settings. Direct merge/release preflight must verify main/tag identity, exact include/exclude scope, rule inventory, review/status creation fields and required producer binding against GitHub. Omitted bypass fields remain unverified pending authorized readback; a nonempty or malformed value or missing producer binding blocks the relevant gate. The recurring scheduled/manual audit is retired under #307. Direct relevant settings readback remains required; no missing admin evidence is credited. Full scheduled/manual CodeQL and release evidence remain separate from selective read-only PR runtime compatibility. Physical-device evidence remains separately required by its owning ADR/task; governance-only source changes claim no physical verification.
 
 ## Exit criteria
 
 - exact final PR HEAD passes `Merge Gate`, with every current internal validation component successful (the canonical inventory is `.github/hardening-policy.json`);
 - actionlint and zizmor both pass the real workflows and fail the negative control;
 - Dependency Review behavior is observed and its live prerequisite is classified;
-- hardening audit remains able to detect repository-policy drift;
+- relevant live repository-policy changes are verified directly;
 - merged-main evidence is read back before closure;
 - issue-label backlog reconciliation is reviewed in dry-run before any live bulk mutation;
 - runtime/device evidence remains governed exclusively by its existing ADR/task proof gates.
