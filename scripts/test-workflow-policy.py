@@ -167,8 +167,43 @@ def remove_actionlint_runner_override(root):
     )
 
 
+def gate_behavior():
+    # Exercise the actual verdict rather than freezing shell implementation details.
+    sys.path.insert(0, os.path.join(HERE, "lib"))
+    import workflow_yaml
+
+    gate = workflow_yaml.load_file(workflow(ROOT, "ci.yml"))["jobs"]["mergeGate"]
+    step = gate["steps"][0]
+    names = {}
+    for variable, expression in step["env"].items():
+        match = re.fullmatch(
+            r"\$\{\{\s*needs(?:\['([^']+)'\]|\.([\w-]+))\.result\s*\}\}", expression
+        )
+        if not match:
+            FAILURES.append(f"Merge Gate: unrecognized result binding {variable}")
+            return
+        names[variable] = match.group(1) or match.group(2)
+    if set(names.values()) != set(gate["needs"]) or len(names) != len(gate["needs"]):
+        FAILURES.append("Merge Gate: every dependency must supply one result")
+        return
+
+    success = dict.fromkeys(names, "success")
+    cases = [("all success", success, True)]
+    for variable in names:
+        for result in ("failure", "cancelled", "skipped", ""):
+            cases.append((f"{variable}={result!r}", {**success, variable: result}, False))
+    for label, results, expected in cases:
+        env = {**os.environ, **results}
+        run = subprocess.run(["bash", "-c", step["run"]], env=env,
+                             capture_output=True, text=True, check=False)
+        if (run.returncode == 0) != expected:
+            FAILURES.append(f"Merge Gate {label}: unexpected exit {run.returncode}")
+    print(f"  exercised {len(cases)} Merge Gate result cases")
+
+
 def main():
     baseline()
+    gate_behavior()
 
     case("required check producer policy must be explicit",
          lambda root: policy_edit(root, lambda policy: policy["required_status_checks"][0].pop("integration_id")),
