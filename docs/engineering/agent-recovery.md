@@ -167,7 +167,7 @@ If another actor changes a branch, PR, base, issue ownership, or portfolio field
 
 ## Same-HEAD evidence after base advancement
 
-**Scope and precedence.** This is CrossInput's fail-closed decision standard for unchanged PR HEAD after base advancement. The live Protect main ruleset requires Merge Gate from GitHub Actions; native strict_required_status_checks_policy=false. Exact current-composition proof remains a repository obligation, not native latest-base enforcement. Never infer merge authority from an old check. CrossInput retains its bounded exact-SHA Fast-evidence reuse for selected ready-for-review transitions; the resolver is loaded from the trusted base and may reuse only the exact producer/claim it validates. It is not a general exemption from current-composition review.
+**Scope and precedence.** This is CrossInput's fail-closed decision standard for unchanged PR HEAD after base advancement. The live Protect main ruleset requires Merge Gate from GitHub Actions; native strict_required_status_checks_policy=false. Native loose freshness is not proof of a new composition. Assess material interactions and revalidate when necessary. Ready-for-review events run the applicable current validation afresh; the former cross-run Fast evidence resolver is retired. No polling or reuse of old job results inside CI.
 
 ### Classify the movement first
 
@@ -208,7 +208,6 @@ movement as materially interaction-relevant when it may affect a proof premise,
 including:
 
 - `.github/**` workflow/action/policy or CI-component/`Merge Gate` changes;
-- trusted-base `scripts/resolve-fast-evidence.py` behavior;
 - Swift/Android dependencies, build configuration, SDK/toolchain state, or
   generated/fixture inputs;
 - protocol, release, security, CodeQL, or other evidence-producing contracts;
