@@ -32,7 +32,7 @@ unverified (#304).
   official action-managed bundle. CodeQL 2.27.1 restored support for the maintained
   Kotlin 2.4.20 compiler path; no external `tools:` override is permitted. GitHub's
   CodeQL *default setup* is intentionally left `not-configured`; enabling it would create
-  a competing authority, and the hardening policy rejects that drift.
+  a competing authority. The static checker validates declared authority and workflow presence; direct live CodeQL setup readback must detect an administrator enabling default setup. Missing privileged readback remains unverified.
 - **Actions policy:** repository settings require full-SHA action pins, the default
   workflow token is read-only, and workflows may not approve pull requests. Write
   permissions are job-scoped and enumerated in `.github/hardening-policy.json`.
