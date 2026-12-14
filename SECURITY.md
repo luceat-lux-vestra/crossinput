@@ -17,9 +17,38 @@ The machine-checkable half of these controls lives in
 `.github/hardening-policy.json` and is enforced by
 `scripts/check-workflow-policy.py`, which runs in the internal `Evidence & Tooling
 Validation` component. Recurring repository hardening audit is retired (#307).
-Inspect relevant live rulesets, CodeQL setup and Actions policy directly on
-settings changes and at merge/release preflight; missing admin evidence remains
-unverified (#304).
+### Scoped live settings verification
+
+Ordinary PRs use native mergeability, applicable required checks and review,
+and readable live branch/ruleset enforcement. Do not require an administrator
+inventory or human shell readback solely because a PR, commit or workflow file
+changed. Reconcile known material relevant drift; never bypass an active rule.
+
+Verify affected controls, whether publicly readable or administrator-only,
+at initial adoption, on actual
+setting or material trust-boundary changes (including required contexts,
+bypass rights, privileged events/tokens, untrusted-code access, or
+cache/artifact publication authority), concrete relevant drift or
+incident/recovery evidence, and explicit release or external obligations.
+A source-only change in an existing trusted workflow with unchanged boundaries
+is not itself a trigger. Use the appropriate authorized targeted read-only access, not the
+entire inventory; record exceptional evidence or blockers in the owning issue.
+
+Missing or inaccessible fields remain UNVERIFIED, never PASS. Unrelated
+unreadable administrator fields do not block ordinary merges; known material
+relevant drift or missing evidence for a triggered required control blocks
+the affected operation. Before new publication, compare both live main/tag rulesets with
+`.github/hardening-policy.json`, including identity, exact include/exclude
+scope, active enforcement, explicit empty bypass lists, rule inventory,
+review/status/creation settings and required-check producer binding. Block
+publication on missing required evidence or mismatch; repeat when the relevant
+candidate or settings change.
+No recurring or manually invoked blanket audit, replacement checker, new
+required gate or dedicated privileged credential. Out-of-band settings drift
+may not be detected immediately. This adopts [EG #59](https://github.com/luceat-lux-vestra/engineering-governance/issues/59);
+initial-adoption residuals remain owned by #304.
+
+### Retained controls
 
 - **Required check on `main`:** `Merge Gate`. The active ruleset requires this single
   aggregate context without native strict base freshness, requires review-thread resolution, and
@@ -32,7 +61,7 @@ unverified (#304).
   official action-managed bundle. CodeQL 2.27.1 restored support for the maintained
   Kotlin 2.4.20 compiler path; no external `tools:` override is permitted. GitHub's
   CodeQL *default setup* is intentionally left `not-configured`; enabling it would create
-  a competing authority. The static checker validates declared authority and workflow presence; direct live CodeQL setup readback must detect an administrator enabling default setup. Missing privileged readback remains unverified.
+  a competing authority. The static checker validates declared authority and workflow presence; targeted live CodeQL setup readback is required under the scoped verification contract above. Missing privileged readback remains unverified.
 - **Actions policy:** repository settings require full-SHA action pins, the default
   workflow token is read-only, and workflows may not approve pull requests. Write
   permissions are job-scoped and enumerated in `.github/hardening-policy.json`.
