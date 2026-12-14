@@ -24,21 +24,25 @@ and readable live branch/ruleset enforcement. Do not require an administrator
 inventory or human shell readback solely because a PR, commit or workflow file
 changed. Reconcile known material relevant drift; never bypass an active rule.
 
-Verify affected administrator-only controls at initial adoption, on actual
+Verify affected controls, whether publicly readable or administrator-only,
+at initial adoption, on actual
 setting or material trust-boundary changes (including required contexts,
 bypass rights, privileged events/tokens, untrusted-code access, or
 cache/artifact publication authority), concrete relevant drift or
 incident/recovery evidence, and explicit release or external obligations.
 A source-only change in an existing trusted workflow with unchanged boundaries
-is not itself a trigger. Use authorized targeted read-only access, not the
+is not itself a trigger. Use the appropriate authorized targeted read-only access, not the
 entire inventory; record exceptional evidence or blockers in the owning issue.
 
 Missing or inaccessible fields remain UNVERIFIED, never PASS. Unrelated
 unreadable administrator fields do not block ordinary merges; known material
 relevant drift or missing evidence for a triggered required control blocks
-the affected operation. Preserve explicit release main/tag ruleset readback
-before new publication, including scope, active protection and explicit empty
-bypass lists, and repeat when the relevant candidate or settings change.
+the affected operation. Before new publication, compare both live main/tag rulesets with
+`.github/hardening-policy.json`, including identity, exact include/exclude
+scope, active enforcement, explicit empty bypass lists, rule inventory,
+review/status/creation settings and required-check producer binding. Block
+publication on missing required evidence or mismatch; repeat when the relevant
+candidate or settings change.
 No recurring or manually invoked blanket audit, replacement checker, new
 required gate or dedicated privileged credential. Out-of-band settings drift
 may not be detected immediately. This adopts [EG #59](https://github.com/luceat-lux-vestra/engineering-governance/issues/59);
