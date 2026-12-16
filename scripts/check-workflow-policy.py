@@ -750,6 +750,7 @@ def check_docs_only_fast_path(workflows, findings, root=None):
             "docs_only",
             "macos_required",
             "android_required",
+            "pr_draft",
         }
         outputs = scope_job.get("outputs") or {}
         if not required_outputs.issubset(outputs.keys()):
@@ -801,18 +802,20 @@ def check_docs_only_fast_path(workflows, findings, root=None):
     else:
         has_scope_self_test = any(
             "classify_ci_scope.py --self-test" in str(step.get("run") or "")
+            and step.get("if") is None
+            and "continue-on-error" not in step
             for step in steps_of(scripts_job)
             if isinstance(step, dict)
         )
         if not has_scope_self_test:
             findings.add("CI_SCOPE_POLICY", "ci.yml:scripts",
-                         "scripts job must execute scripts/classify_ci_scope.py --self-test")
+                         "scripts job must unconditionally execute scripts/classify_ci_scope.py --self-test")
 
     macos_job = jobs.get("macos-app")
     if isinstance(macos_job, dict):
         expected_full_guard = (
-            "needs.scope.outputs.scope_valid != 'true' || "
-            "needs.scope.outputs.full_qualification == 'true'"
+            "${{ needs.scope.outputs.scope_valid != 'true' || "
+            "needs.scope.outputs.full_qualification == 'true' }}"
         )
         release_step_names = {
             "Package release app",
@@ -827,11 +830,11 @@ def check_docs_only_fast_path(workflows, findings, root=None):
         }
         for step_name in sorted(release_step_names):
             step = steps_by_name.get(step_name)
-            if step is None or expected_full_guard not in str(step.get("if") or ""):
+            if step is None or str(step.get("if") or "").strip() != expected_full_guard:
                 findings.add(
                     "CI_SCOPE_POLICY",
                     "ci.yml:macos-app",
-                    f"release qualification step {step_name!r} lost fail-closed full_qualification guard",
+                    f"release qualification step {step_name!r} lost exact fail-closed full_qualification guard",
                 )
 
     if root is not None:

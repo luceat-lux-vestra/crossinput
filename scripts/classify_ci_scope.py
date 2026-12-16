@@ -33,6 +33,7 @@ def _fail_closed(reason: str) -> dict[str, str]:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "true",
+        "pr_draft": "false",
     }
 
 
@@ -48,13 +49,23 @@ def _is_doc_path(path: str) -> bool:
     return path in DOC_EXACT or DOC_MD_RE.fullmatch(path) is not None
 
 
-def _extract_paths(pull: dict, pages: list, expected_head: str) -> set[str]:
+def _extract_paths(
+    pull: dict,
+    pages: list,
+    expected_head: str,
+    expected_base: str = "",
+) -> set[str]:
     if SHA_RE.fullmatch(expected_head or "") is None:
         raise ValueError("invalid expected PR HEAD")
     if not isinstance(pull, dict) or not isinstance(pull.get("head"), dict):
         raise ValueError("missing PR metadata")
     if pull["head"].get("sha") != expected_head:
         raise ValueError("PR HEAD changed during scope classification")
+    if expected_base:
+        if SHA_RE.fullmatch(expected_base) is None:
+            raise ValueError("invalid expected PR base")
+        if not isinstance(pull.get("base"), dict) or pull["base"].get("sha") != expected_base:
+            raise ValueError("PR base changed during scope classification")
     if not isinstance(pull.get("draft"), bool):
         raise ValueError("missing or invalid PR draft boolean")
     count = pull.get("changed_files")
@@ -96,6 +107,7 @@ def classify_scope(
     pull: dict | None,
     pages: list | None,
     expected_head: str,
+    expected_base: str = "",
 ) -> dict[str, str]:
     if event != "pull_request":
         return {
@@ -105,6 +117,7 @@ def classify_scope(
             "docs_only": "false",
             "macos_required": "true",
             "android_required": "true",
+            "pr_draft": "false",
         }
 
     if action in {"labeled", "unlabeled"} and label != FULL_LABEL:
@@ -115,19 +128,24 @@ def classify_scope(
             "docs_only": "false",
             "macos_required": "false",
             "android_required": "false",
+            "pr_draft": "false",
         }
 
     try:
         if pull is None or pages is None:
             raise ValueError("missing pull or pages payload")
-        paths = _extract_paths(pull, pages, expected_head)
+        paths = _extract_paths(pull, pages, expected_head, expected_base=expected_base)
         raw_labels = pull.get("labels")
         if not isinstance(raw_labels, list):
             raise ValueError("missing PR labels list")
-        label_names = {
-            item["name"] for item in raw_labels
-            if isinstance(item, dict) and isinstance(item.get("name"), str)
-        }
+        label_names: set[str] = set()
+        for item in raw_labels:
+            if not isinstance(item, dict):
+                raise ValueError("malformed PR label entry")
+            name = item.get("name")
+            if not isinstance(name, str) or not name:
+                raise ValueError("malformed PR label name")
+            label_names.add(name)
         is_draft = bool(pull["draft"])
         full_qualification = (not is_draft) and (FULL_LABEL in label_names)
         if full_qualification:
@@ -138,6 +156,7 @@ def classify_scope(
                 "docs_only": "false",
                 "macos_required": "true",
                 "android_required": "true",
+                "pr_draft": _b(is_draft),
             }
         docs_only = all(_is_doc_path(p) for p in paths)
         if docs_only:
@@ -148,6 +167,7 @@ def classify_scope(
                 "docs_only": "true",
                 "macos_required": "false",
                 "android_required": "false",
+                "pr_draft": _b(is_draft),
             }
         macos_required = not all(p.startswith("android/") for p in paths)
         android_required = not all(p.startswith("apps/macos/") for p in paths)
@@ -158,6 +178,7 @@ def classify_scope(
             "docs_only": "false",
             "macos_required": _b(macos_required),
             "android_required": _b(android_required),
+            "pr_draft": _b(is_draft),
         }
     except Exception as error:
         return _fail_closed(str(error))
@@ -171,12 +192,14 @@ def _load_json(path: str | None):
 
 def _self_test() -> int:
     head = "a" * 40
+    base = "c" * 40
     other = "b" * 40
 
-    def pr(files, *, draft=False, labels=(), head_sha=head, changed_files=None):
+    def pr(files, *, draft=False, labels=(), head_sha=head, base_sha=base, changed_files=None):
         return (
             {
                 "head": {"sha": head_sha},
+                "base": {"sha": base_sha},
                 "draft": draft,
                 "labels": [{"name": name} for name in labels],
                 "changed_files": len(files) if changed_files is None else changed_files,
@@ -193,11 +216,12 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "true",
+        "pr_draft": "false",
     }
 
     assert classify_scope(
         event="pull_request", action="labeled", label="bug",
-        pull=None, pages=None, expected_head=head,
+        pull=None, pages=None, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "true",
@@ -205,11 +229,12 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "false",
         "android_required": "false",
+        "pr_draft": "false",
     }
 
     assert classify_scope(
         event="pull_request", action="unlabeled", label="bug",
-        pull=None, pages=None, expected_head=head,
+        pull=None, pages=None, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "true",
@@ -217,12 +242,13 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "false",
         "android_required": "false",
+        "pr_draft": "false",
     }
 
     p, pg = pr(["android/helper/Foo.kt"])
     assert classify_scope(
         event="pull_request", action="unlabeled", label=FULL_LABEL,
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "false",
@@ -230,12 +256,13 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "false",
         "android_required": "true",
+        "pr_draft": "false",
     }
 
     p, pg = pr(["android/helper/Foo.kt"], labels=[FULL_LABEL])
     assert classify_scope(
         event="pull_request", action="labeled", label=FULL_LABEL,
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "false",
@@ -243,12 +270,13 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "true",
+        "pr_draft": "false",
     }
 
     p, pg = pr(["android/helper/Foo.kt"], draft=True, labels=[FULL_LABEL])
     assert classify_scope(
         event="pull_request", action="synchronize", label="",
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "false",
@@ -256,12 +284,13 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "false",
         "android_required": "true",
+        "pr_draft": "true",
     }
 
     p, pg = pr(["apps/macos/Sources/App/Foo.swift"])
     assert classify_scope(
         event="pull_request", action="synchronize", label="",
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "false",
@@ -269,12 +298,13 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "false",
+        "pr_draft": "false",
     }
 
     p, pg = pr(["README.md", "docs/roadmap.md", "CONTRIBUTING.md", "AGENTS.md"])
     assert classify_scope(
         event="pull_request", action="opened", label="",
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "false",
@@ -282,12 +312,13 @@ def _self_test() -> int:
         "docs_only": "true",
         "macos_required": "false",
         "android_required": "false",
+        "pr_draft": "false",
     }
 
     p, pg = pr(["docs/roadmap.md", "protocol/protocol.md"])
     assert classify_scope(
         event="pull_request", action="opened", label="",
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "true",
         "unrelated_label": "false",
@@ -295,12 +326,13 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "true",
+        "pr_draft": "false",
     }
 
     p, pg = pr(["apps/macos/Sources/App/Foo.swift"], head_sha=other)
     assert classify_scope(
         event="pull_request", action="synchronize", label="",
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "false",
         "unrelated_label": "false",
@@ -308,12 +340,26 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "true",
+        "pr_draft": "false",
     }
+
+    p, pg = pr(["android/helper/Foo.kt"], base_sha=other)
+    assert classify_scope(
+        event="pull_request", action="synchronize", label="",
+        pull=p, pages=pg, expected_head=head, expected_base=base,
+    )["scope_valid"] == "false"
+
+    p_bad_label, pg_bad_label = pr(["android/helper/Foo.kt"])
+    p_bad_label["labels"] = [{}]
+    assert classify_scope(
+        event="pull_request", action="synchronize", label="",
+        pull=p_bad_label, pages=pg_bad_label, expected_head=head, expected_base=base,
+    )["scope_valid"] == "false"
 
     p, pg = pr(["android/helper/Foo.kt"], changed_files=2)
     assert classify_scope(
         event="pull_request", action="synchronize", label="",
-        pull=p, pages=pg, expected_head=head,
+        pull=p, pages=pg, expected_head=head, expected_base=base,
     ) == {
         "scope_valid": "false",
         "unrelated_label": "false",
@@ -321,6 +367,7 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "true",
         "android_required": "true",
+        "pr_draft": "false",
     }
 
     p, pg = (
@@ -363,6 +410,7 @@ def main() -> int:
     parser.add_argument("--pull", default="")
     parser.add_argument("--pages", default="")
     parser.add_argument("--expected-head", default="")
+    parser.add_argument("--expected-base", default="")
     args = parser.parse_args()
 
     if args.self_test:
@@ -378,6 +426,7 @@ def main() -> int:
             pull=pull,
             pages=pages,
             expected_head=args.expected_head,
+            expected_base=args.expected_base,
         )
     except Exception as error:
         result = _fail_closed(str(error))

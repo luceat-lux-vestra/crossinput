@@ -184,128 +184,160 @@ def gate_behavior():
     step = gate["steps"][0]
     env_map = step["env"]
     result_vars = {}
+    scope_output_vars = {}
+    event_var = None
     for variable, expression in env_map.items():
-        match = re.fullmatch(
+        res_match = re.fullmatch(
             r"\$\{\{\s*needs(?:\['([^']+)'\]|\.([\w-]+))\.result\s*\}\}", expression
         )
-        if match:
-            result_vars[variable] = match.group(1) or match.group(2)
-    if set(result_vars.values()) != set(gate["needs"]) or len(result_vars) != len(gate["needs"]):
+        if res_match:
+            result_vars[res_match.group(1) or res_match.group(2)] = variable
+            continue
+        out_match = re.fullmatch(
+            r"\$\{\{\s*needs\.scope\.outputs\.([\w-]+)\s*\}\}", expression
+        )
+        if out_match:
+            scope_output_vars[out_match.group(1)] = variable
+            continue
+        if expression == "${{ github.event_name }}":
+            event_var = variable
+            continue
+        FAILURES.append(f"Merge Gate: unrecognized env binding {variable}={expression!r}")
+        return
+    expected_outputs = {
+        "scope_valid",
+        "unrelated_label",
+        "full_qualification",
+        "docs_only",
+        "macos_required",
+        "android_required",
+        "pr_draft",
+    }
+    if event_var is None or set(scope_output_vars) != expected_outputs:
+        FAILURES.append("Merge Gate: missing or unexpected scope output bindings")
+        return
+    if set(result_vars) != set(gate["needs"]) or len(result_vars) != len(gate["needs"]):
         FAILURES.append("Merge Gate: every dependency must supply one result")
         return
 
-    base = {
-        "EVENT_NAME": "pull_request",
-        "SCOPE_RESULT": "success",
-        "SCOPE_VALID": "true",
-        "UNRELATED_LABEL": "false",
-        "FULL_QUALIFICATION": "false",
-        "DOCS_ONLY": "false",
-        "MACOS_REQUIRED": "true",
-        "ANDROID_REQUIRED": "true",
-        "MACOS_RESULT": "success",
-        "MACOS_COMPAT_RESULT": "skipped",
-        "ANDROID_RESULT": "success",
-        "DOCS_RESULT": "success",
-        "TOOLING_RESULT": "success",
-        "DEPENDENCY_SUBMISSION_RESULT": "success",
-        "DEPENDENCY_RESULT": "success",
-    }
+    def build_env(*, event="pull_request", outputs=None, results=None):
+        eff_outputs = {
+            "scope_valid": "true",
+            "unrelated_label": "false",
+            "full_qualification": "false",
+            "docs_only": "false",
+            "macos_required": "true",
+            "android_required": "true",
+            "pr_draft": "false",
+            **(outputs or {}),
+        }
+        eff_results = {
+            "scope": "success",
+            "macos-app": "success",
+            "macos-15-compat": "skipped",
+            "android-helper": "success",
+            "markdown": "success",
+            "scripts": "success",
+            "dependencySubmissionValidation": "success",
+            "dependencyReview": "success",
+            **(results or {}),
+        }
+        env = {event_var: event}
+        for key, var in scope_output_vars.items():
+            env[var] = eff_outputs[key]
+        for job_id, var in result_vars.items():
+            env[var] = eff_results[job_id]
+        return env
+
     cases = [
-        ("fast PR both required", base, True),
+        ("fast PR both required", build_env(), True),
         (
             "android-only PR",
-            {**base, "MACOS_REQUIRED": "false", "MACOS_RESULT": "skipped"},
+            build_env(outputs={"macos_required": "false"}, results={"macos-app": "skipped"}),
             True,
         ),
         (
             "macos-only PR",
-            {**base, "ANDROID_REQUIRED": "false", "ANDROID_RESULT": "skipped"},
+            build_env(outputs={"android_required": "false"}, results={"android-helper": "skipped"}),
             True,
         ),
         (
             "docs-only PR",
-            {
-                **base,
-                "DOCS_ONLY": "true",
-                "MACOS_REQUIRED": "false",
-                "ANDROID_REQUIRED": "false",
-                "MACOS_RESULT": "skipped",
-                "ANDROID_RESULT": "skipped",
-            },
+            build_env(
+                outputs={"docs_only": "true", "macos_required": "false", "android_required": "false"},
+                results={"macos-app": "skipped", "android-helper": "skipped"},
+            ),
             True,
         ),
         (
             "full PR qualification",
-            {**base, "FULL_QUALIFICATION": "true", "MACOS_COMPAT_RESULT": "success"},
+            build_env(outputs={"full_qualification": "true"}, results={"macos-15-compat": "success"}),
             True,
         ),
         (
             "unrelated label PR",
-            {
-                **base,
-                "UNRELATED_LABEL": "true",
-                "MACOS_REQUIRED": "false",
-                "ANDROID_REQUIRED": "false",
-                "MACOS_RESULT": "skipped",
-                "MACOS_COMPAT_RESULT": "skipped",
-                "ANDROID_RESULT": "skipped",
-                "DOCS_RESULT": "skipped",
-                "TOOLING_RESULT": "skipped",
-                "DEPENDENCY_SUBMISSION_RESULT": "skipped",
-                "DEPENDENCY_RESULT": "skipped",
-            },
+            build_env(
+                outputs={"unrelated_label": "true", "macos_required": "false", "android_required": "false"},
+                results={
+                    "macos-app": "skipped",
+                    "macos-15-compat": "skipped",
+                    "android-helper": "skipped",
+                    "markdown": "skipped",
+                    "scripts": "skipped",
+                    "dependencySubmissionValidation": "skipped",
+                    "dependencyReview": "skipped",
+                },
+            ),
             True,
         ),
         (
             "fail-closed fallback PR",
-            {
-                **base,
-                "SCOPE_VALID": "false",
-                "FULL_QUALIFICATION": "true",
-                "MACOS_COMPAT_RESULT": "success",
-            },
+            build_env(
+                outputs={"scope_valid": "false", "full_qualification": "true"},
+                results={"macos-15-compat": "success"},
+            ),
             True,
         ),
         (
             "push main qualification",
-            {
-                **base,
-                "EVENT_NAME": "push",
-                "FULL_QUALIFICATION": "true",
-                "MACOS_COMPAT_RESULT": "success",
-                "DEPENDENCY_SUBMISSION_RESULT": "skipped",
-                "DEPENDENCY_RESULT": "skipped",
-            },
+            build_env(
+                event="push",
+                outputs={"full_qualification": "true"},
+                results={
+                    "macos-15-compat": "success",
+                    "dependencySubmissionValidation": "skipped",
+                    "dependencyReview": "skipped",
+                },
+            ),
             True,
         ),
-        ("required android skipped on fast PR", {**base, "ANDROID_RESULT": "skipped"}, False),
+        ("required android skipped on fast PR", build_env(results={"android-helper": "skipped"}), False),
         (
             "optional compat failed on fast PR",
-            {**base, "MACOS_COMPAT_RESULT": "failure"},
+            build_env(results={"macos-15-compat": "failure"}),
             False,
         ),
         (
             "full PR missing compat",
-            {**base, "FULL_QUALIFICATION": "true", "MACOS_COMPAT_RESULT": "skipped"},
+            build_env(outputs={"full_qualification": "true"}, results={"macos-15-compat": "skipped"}),
             False,
         ),
         (
             "docs-only flag mismatch",
-            {**base, "DOCS_ONLY": "true"},
+            build_env(outputs={"docs_only": "true"}),
             False,
         ),
         (
             "fail-closed flag mismatch",
-            {**base, "SCOPE_VALID": "false", "FULL_QUALIFICATION": "false"},
+            build_env(outputs={"scope_valid": "false", "full_qualification": "false"}),
             False,
         ),
-        ("invalid scope flag", {**base, "MACOS_REQUIRED": ""}, False),
+        ("invalid scope flag", build_env(outputs={"macos_required": ""}), False),
     ]
-    for variable in result_vars:
-        if variable == "MACOS_COMPAT_RESULT":
+    for job_id, var in result_vars.items():
+        if job_id == "macos-15-compat":
             continue
-        cases.append((f"{variable}=failure", {**base, variable: "failure"}, False))
+        cases.append((f"{job_id}=failure", build_env(results={job_id: "failure"}), False))
     for label, results, expected in cases:
         env = {**os.environ, **results}
         run = subprocess.run(["bash", "-c", step["run"]], env=env,
@@ -463,6 +495,25 @@ def main():
              workflow(root, "ci.yml"),
              "          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}\n",
              "",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("classifier self-test step cannot be disabled with if",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             '      - name: "CI validation scope classifier self-test"\n',
+             '      - name: "CI validation scope classifier self-test"\n'
+             '        if: ${{ false }}\n',
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("release packaging guard cannot be bypassed with trailing condition",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      - name: Packaged app launch smoke\n"
+             "        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}",
+             "      - name: Packaged app launch smoke\n"
+             "        if: ${{ (needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true') && false }}",
              1),
          "CI_SCOPE_POLICY")
 

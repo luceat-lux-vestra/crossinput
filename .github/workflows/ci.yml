@@ -29,6 +29,7 @@ jobs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       macos_required: ${{ steps.classify.outputs.macos_required }}
       android_required: ${{ steps.classify.outputs.android_required }}
+      pr_draft: ${{ steps.classify.outputs.pr_draft }}
     steps:
       - name: Checkout scope classifier
         if: ${{ !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}
@@ -49,6 +50,7 @@ jobs:
           EVENT_LABEL: ${{ github.event.label.name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -60,6 +62,7 @@ jobs:
               echo "docs_only=false"
               echo "macos_required=true"
               echo "android_required=true"
+              echo "pr_draft=false"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -76,6 +79,7 @@ jobs:
               echo "docs_only=false"
               echo "macos_required=false"
               echo "android_required=false"
+              echo "pr_draft=false"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -105,7 +109,8 @@ jobs:
             --label "$EVENT_LABEL" \
             --pull "$pull" \
             --pages "$pages" \
-            --expected-head "$EXPECTED_HEAD" >> "$GITHUB_OUTPUT" || fail_closed
+            --expected-head "$EXPECTED_HEAD" \
+            --expected-base "$EXPECTED_BASE" >> "$GITHUB_OUTPUT" || fail_closed
 
   java-lts:
     uses: $/.github/workflows/java-lts.yml
@@ -128,7 +133,7 @@ jobs:
           swift build
 
       - name: Swift Test
-        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}
         run: |
           cd apps/macos
           swift test
@@ -240,7 +245,7 @@ jobs:
           ./gradlew assembleDebug --console=plain
 
       - name: Gradle Test
-        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
+        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}
         run: |
           cd android/helper
           chmod +x gradlew
@@ -544,6 +549,7 @@ jobs:
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           MACOS_REQUIRED: ${{ needs.scope.outputs.macos_required }}
           ANDROID_REQUIRED: ${{ needs.scope.outputs.android_required }}
+          PR_DRAFT: ${{ needs.scope.outputs.pr_draft }}
           MACOS_RESULT: ${{ needs['macos-app'].result }}
           MACOS_COMPAT_RESULT: ${{ needs['macos-15-compat'].result }}
           ANDROID_RESULT: ${{ needs['android-helper'].result }}
@@ -561,7 +567,7 @@ jobs:
             exit 1
           fi
 
-          for flag in "$SCOPE_VALID" "$UNRELATED_LABEL" "$FULL_QUALIFICATION" "$DOCS_ONLY" "$MACOS_REQUIRED" "$ANDROID_REQUIRED"; do
+          for flag in "$SCOPE_VALID" "$UNRELATED_LABEL" "$FULL_QUALIFICATION" "$DOCS_ONLY" "$MACOS_REQUIRED" "$ANDROID_REQUIRED" "$PR_DRAFT"; do
             case "$flag" in
               true|false) ;;
               *)
@@ -572,7 +578,7 @@ jobs:
           done
 
           if [ "$UNRELATED_LABEL" = "true" ]; then
-            if [ "$SCOPE_VALID" != "true" ] || [ "$FULL_QUALIFICATION" != "false" ] || [ "$DOCS_ONLY" != "false" ] || [ "$MACOS_REQUIRED" != "false" ] || [ "$ANDROID_REQUIRED" != "false" ]; then
+            if [ "$SCOPE_VALID" != "true" ] || [ "$FULL_QUALIFICATION" != "false" ] || [ "$DOCS_ONLY" != "false" ] || [ "$MACOS_REQUIRED" != "false" ] || [ "$ANDROID_REQUIRED" != "false" ] || [ "$PR_DRAFT" != "false" ]; then
               echo "::error::Unrelated-label scope outputs diverged."
               exit 1
             fi

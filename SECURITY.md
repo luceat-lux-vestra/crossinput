@@ -58,7 +58,9 @@ initial-adoption residuals remain owned by #304.
   `Documentation Validation`, `Evidence & Tooling Validation`,
   `Dependency submission PR validation`, and `Dependency Review`. Component-scoped Fast PR runs may
   skip unrelated runtime builds or packaged cross-version compatibility, whereas `push: main`
-  (`Main Qualification Gate`), `run-full-e2e` PRs, and fail-closed fallbacks execute the full suite.
+  and `workflow_dispatch` (`Main Qualification Gate`), non-draft PRs labeled `run-full-e2e`, and
+  fail-closed fallbacks run both runtime builds, macOS release packaging, and packaged compatibility
+  smoke (`Dependency submission PR validation` and `Dependency Review` remain PR-only).
 - **Code scanning authority:** the custom `.github/workflows/codeql.yml` workflow is the
   single authority. Actions, Java/Kotlin, Python, and Swift are active on the pinned
   official action-managed bundle. CodeQL 2.27.1 restored support for the maintained
