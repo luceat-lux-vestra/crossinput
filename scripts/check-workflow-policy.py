@@ -759,6 +759,15 @@ def check_docs_only_fast_path(workflows, findings, root=None):
                 "ci.yml:scope",
                 f"scope job outputs drifted: missing {sorted(required_outputs - set(outputs.keys()))!r}",
             )
+        else:
+            for output_key in sorted(required_outputs):
+                expected_expr = f"${{{{ steps.classify.outputs.{output_key} }}}}"
+                if str(outputs.get(output_key) or "").strip() != expected_expr:
+                    findings.add(
+                        "CI_SCOPE_POLICY",
+                        "ci.yml:scope",
+                        f"scope output {output_key!r} drifted from {expected_expr!r}",
+                    )
         checkout_steps = [
             step for step in steps_of(scope_job)
             if isinstance(step, dict) and step.get("name") == "Checkout scope classifier"
@@ -801,7 +810,7 @@ def check_docs_only_fast_path(workflows, findings, root=None):
         findings.add("CI_SCOPE_POLICY", "ci.yml:scripts", "scripts job is missing")
     else:
         has_scope_self_test = any(
-            "classify_ci_scope.py --self-test" in str(step.get("run") or "")
+            str(step.get("run") or "").strip() == "python3 scripts/classify_ci_scope.py --self-test"
             and step.get("if") is None
             and "continue-on-error" not in step
             for step in steps_of(scripts_job)
@@ -809,7 +818,7 @@ def check_docs_only_fast_path(workflows, findings, root=None):
         )
         if not has_scope_self_test:
             findings.add("CI_SCOPE_POLICY", "ci.yml:scripts",
-                         "scripts job must unconditionally execute scripts/classify_ci_scope.py --self-test")
+                         "scripts job must unconditionally execute exact 'python3 scripts/classify_ci_scope.py --self-test'")
 
     macos_job = jobs.get("macos-app")
     if isinstance(macos_job, dict):

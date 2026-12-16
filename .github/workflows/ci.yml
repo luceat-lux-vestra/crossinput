@@ -71,7 +71,8 @@ jobs:
             exit 0
           fi
 
-          if { [ "$EVENT_ACTION" = "labeled" ] || [ "$EVENT_ACTION" = "unlabeled" ]; } && [ "$EVENT_LABEL" != "run-full-e2e" ]; then
+          lower_label="$(printf '%s' "$EVENT_LABEL" | tr '[:upper:]' '[:lower:]')"
+          if { [ "$EVENT_ACTION" = "labeled" ] || [ "$EVENT_ACTION" = "unlabeled" ]; } && [ "$lower_label" != "run-full-e2e" ]; then
             {
               echo "scope_valid=true"
               echo "unrelated_label=true"
@@ -102,12 +103,19 @@ jobs:
             fail_closed
             exit 0
           fi
+          pull_after="$RUNNER_TEMP/scope-pr-after.json"
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$pull_after"; then
+            echo "::warning::Could not re-verify PR metadata after file listing; failing closed."
+            fail_closed
+            exit 0
+          fi
 
           python3 scripts/classify_ci_scope.py \
             --event "$EVENT_NAME" \
             --action "$EVENT_ACTION" \
-            --label "$EVENT_LABEL" \
+            --label "$lower_label" \
             --pull "$pull" \
+            --pull-after "$pull_after" \
             --pages "$pages" \
             --expected-head "$EXPECTED_HEAD" \
             --expected-base "$EXPECTED_BASE" >> "$GITHUB_OUTPUT" || fail_closed

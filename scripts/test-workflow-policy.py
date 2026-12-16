@@ -507,6 +507,22 @@ def main():
              1),
          "CI_SCOPE_POLICY")
 
+    case("classifier self-test step cannot be replaced with a print",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "        run: python3 scripts/classify_ci_scope.py --self-test\n",
+             "        run: echo python3 scripts/classify_ci_scope.py --self-test\n",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("scope outputs cannot swap macOS and Android bindings",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      macos_required: ${{ steps.classify.outputs.macos_required }}\n",
+             "      macos_required: ${{ steps.classify.outputs.android_required }}\n",
+             1),
+         "CI_SCOPE_POLICY")
+
     case("release packaging guard cannot be bypassed with trailing condition",
          lambda root: edit(
              workflow(root, "ci.yml"),

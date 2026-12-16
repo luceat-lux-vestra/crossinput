@@ -54,6 +54,7 @@ def _extract_paths(
     pages: list,
     expected_head: str,
     expected_base: str = "",
+    pull_after: dict | None = None,
 ) -> set[str]:
     if SHA_RE.fullmatch(expected_head or "") is None:
         raise ValueError("invalid expected PR HEAD")
@@ -66,6 +67,16 @@ def _extract_paths(
             raise ValueError("invalid expected PR base")
         if not isinstance(pull.get("base"), dict) or pull["base"].get("sha") != expected_base:
             raise ValueError("PR base changed during scope classification")
+    if pull_after is not None:
+        if (
+            not isinstance(pull_after, dict)
+            or not isinstance(pull_after.get("head"), dict)
+            or not isinstance(pull_after.get("base"), dict)
+            or pull_after["head"].get("sha") != pull["head"].get("sha")
+            or pull_after["base"].get("sha") != (pull.get("base") or {}).get("sha")
+            or pull_after.get("changed_files") != pull.get("changed_files")
+        ):
+            raise ValueError("PR metadata shifted during changed-file listing")
     if not isinstance(pull.get("draft"), bool):
         raise ValueError("missing or invalid PR draft boolean")
     count = pull.get("changed_files")
@@ -108,6 +119,7 @@ def classify_scope(
     pages: list | None,
     expected_head: str,
     expected_base: str = "",
+    pull_after: dict | None = None,
 ) -> dict[str, str]:
     if event != "pull_request":
         return {
@@ -120,7 +132,7 @@ def classify_scope(
             "pr_draft": "false",
         }
 
-    if action in {"labeled", "unlabeled"} and label != FULL_LABEL:
+    if action in {"labeled", "unlabeled"} and label.lower() != FULL_LABEL:
         return {
             "scope_valid": "true",
             "unrelated_label": "true",
@@ -134,7 +146,9 @@ def classify_scope(
     try:
         if pull is None or pages is None:
             raise ValueError("missing pull or pages payload")
-        paths = _extract_paths(pull, pages, expected_head, expected_base=expected_base)
+        paths = _extract_paths(
+            pull, pages, expected_head, expected_base=expected_base, pull_after=pull_after
+        )
         raw_labels = pull.get("labels")
         if not isinstance(raw_labels, list):
             raise ValueError("missing PR labels list")
@@ -147,7 +161,9 @@ def classify_scope(
                 raise ValueError("malformed PR label name")
             label_names.add(name)
         is_draft = bool(pull["draft"])
-        full_qualification = (not is_draft) and (FULL_LABEL in label_names)
+        full_qualification = (not is_draft) and any(
+            n.lower() == FULL_LABEL for n in label_names
+        )
         if full_qualification:
             return {
                 "scope_valid": "true",
@@ -273,6 +289,20 @@ def _self_test() -> int:
         "pr_draft": "false",
     }
 
+    p, pg = pr(["android/helper/Foo.kt"], labels=["RUN-FULL-E2E"])
+    assert classify_scope(
+        event="pull_request", action="labeled", label="RUN-FULL-E2E",
+        pull=p, pages=pg, expected_head=head, expected_base=base,
+    ) == {
+        "scope_valid": "true",
+        "unrelated_label": "false",
+        "full_qualification": "true",
+        "docs_only": "false",
+        "macos_required": "true",
+        "android_required": "true",
+        "pr_draft": "false",
+    }
+
     p, pg = pr(["android/helper/Foo.kt"], draft=True, labels=[FULL_LABEL])
     assert classify_scope(
         event="pull_request", action="synchronize", label="",
@@ -356,6 +386,14 @@ def _self_test() -> int:
         pull=p_bad_label, pages=pg_bad_label, expected_head=head, expected_base=base,
     )["scope_valid"] == "false"
 
+    p_after_shift, pg_after_shift = pr(["android/helper/Foo.kt"], base_sha=other)
+    p_orig, _ = pr(["android/helper/Foo.kt"], base_sha=base)
+    assert classify_scope(
+        event="pull_request", action="synchronize", label="",
+        pull=p_orig, pages=pg_after_shift, expected_head=head, expected_base=base,
+        pull_after=p_after_shift,
+    )["scope_valid"] == "false"
+
     p, pg = pr(["android/helper/Foo.kt"], changed_files=2)
     assert classify_scope(
         event="pull_request", action="synchronize", label="",
@@ -408,6 +446,7 @@ def main() -> int:
     parser.add_argument("--action", default="")
     parser.add_argument("--label", default="")
     parser.add_argument("--pull", default="")
+    parser.add_argument("--pull-after", default="")
     parser.add_argument("--pages", default="")
     parser.add_argument("--expected-head", default="")
     parser.add_argument("--expected-base", default="")
@@ -418,6 +457,7 @@ def main() -> int:
 
     try:
         pull = _load_json(args.pull) if args.pull else None
+        pull_after = _load_json(args.pull_after) if args.pull_after else None
         pages = _load_json(args.pages) if args.pages else None
         result = classify_scope(
             event=args.event,
@@ -427,6 +467,7 @@ def main() -> int:
             pages=pages,
             expected_head=args.expected_head,
             expected_base=args.expected_base,
+            pull_after=pull_after,
         )
     except Exception as error:
         result = _fail_closed(str(error))
