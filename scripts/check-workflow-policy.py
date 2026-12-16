@@ -209,7 +209,8 @@ def check_android_dependency_submission_contract(workflows, findings):
                      "PR dependency adapter job name drifted")
     expected_pr_if = (
         "${{ github.event_name == 'pull_request' && "
-        "!(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}"
+        "!((github.event.action == 'labeled' || github.event.action == 'unlabeled') "
+        "&& github.event.label.name != 'run-full-e2e') }}"
     )
     if adapter.get("if") != expected_pr_if:
         findings.add("ANDROID_DEPS_SUBMISSION", adapter_where,
@@ -589,10 +590,10 @@ def check_required_gates(workflows, policy, findings):
         expected_gate_name = context
         if filename == "ci.yml" and context == "Merge Gate":
             expected_gate_name = (
-                "${{ (github.event_name == 'pull_request' && "
-                "github.event.action == 'labeled' && "
+                "${{ github.event_name != 'pull_request' && 'Main Qualification Gate' || "
+                "(((github.event.action == 'labeled' || github.event.action == 'unlabeled') && "
                 "github.event.label.name != 'run-full-e2e') "
-                "&& 'Unrelated label' || 'Merge Gate' }}"
+                "&& 'Unrelated label' || 'Merge Gate') }}"
             )
         if job.get("name") != expected_gate_name:
             findings.add("GATE_NAME_DRIFT", where,
@@ -757,6 +758,20 @@ def check_docs_only_fast_path(workflows, findings, root=None):
                 "ci.yml:scope",
                 f"scope job outputs drifted: missing {sorted(required_outputs - set(outputs.keys()))!r}",
             )
+        checkout_steps = [
+            step for step in steps_of(scope_job)
+            if isinstance(step, dict) and step.get("name") == "Checkout scope classifier"
+        ]
+        expected_base_ref = (
+            "${{ github.event_name == 'pull_request' && "
+            "github.event.pull_request.base.sha || github.sha }}"
+        )
+        if len(checkout_steps) != 1:
+            findings.add("CI_SCOPE_POLICY", "ci.yml:scope",
+                         "expected exactly one 'Checkout scope classifier' step")
+        elif (checkout_steps[0].get("with") or {}).get("ref") != expected_base_ref:
+            findings.add("CI_SCOPE_POLICY", "ci.yml:scope",
+                         "scope classifier checkout must pin trusted base SHA")
         classify_steps = [
             step for step in steps_of(scope_job)
             if isinstance(step, dict) and step.get("name") == "Classify validation scope"

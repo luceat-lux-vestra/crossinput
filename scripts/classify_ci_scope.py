@@ -107,7 +107,7 @@ def classify_scope(
             "android_required": "true",
         }
 
-    if action == "labeled" and label != FULL_LABEL:
+    if action in {"labeled", "unlabeled"} and label != FULL_LABEL:
         return {
             "scope_valid": "true",
             "unrelated_label": "true",
@@ -205,6 +205,31 @@ def _self_test() -> int:
         "docs_only": "false",
         "macos_required": "false",
         "android_required": "false",
+    }
+
+    assert classify_scope(
+        event="pull_request", action="unlabeled", label="bug",
+        pull=None, pages=None, expected_head=head,
+    ) == {
+        "scope_valid": "true",
+        "unrelated_label": "true",
+        "full_qualification": "false",
+        "docs_only": "false",
+        "macos_required": "false",
+        "android_required": "false",
+    }
+
+    p, pg = pr(["android/helper/Foo.kt"])
+    assert classify_scope(
+        event="pull_request", action="unlabeled", label=FULL_LABEL,
+        pull=p, pages=pg, expected_head=head,
+    ) == {
+        "scope_valid": "true",
+        "unrelated_label": "false",
+        "full_qualification": "false",
+        "docs_only": "false",
+        "macos_required": "false",
+        "android_required": "true",
     }
 
     p, pg = pr(["android/helper/Foo.kt"], labels=[FULL_LABEL])

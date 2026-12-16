@@ -458,6 +458,14 @@ def main():
              1),
          "CI_SCOPE_POLICY")
 
+    case("scope classifier checkout must pin trusted base SHA",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}\n",
+             "",
+             1),
+         "CI_SCOPE_POLICY")
+
     # Mutable action reference.
     case("mutable action ref",
          lambda root: edit(workflow(root, "ci.yml"),

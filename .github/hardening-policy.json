@@ -43,12 +43,12 @@
         {
           "job": "dependencySubmissionValidation",
           "name": "Dependency submission PR validation",
-          "expected_if": "${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}"
+          "expected_if": "${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}"
         },
         {
           "job": "dependencyReview",
           "name": "Dependency Review",
-          "expected_if": "${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}"
+          "expected_if": "${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}"
         }
       ],
       "integration_id": 15368

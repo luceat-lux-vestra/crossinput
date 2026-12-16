@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') && format('noop-{0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.number || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}
 
 jobs:
   scope:
@@ -31,9 +31,10 @@ jobs:
       android_required: ${{ steps.classify.outputs.android_required }}
     steps:
       - name: Checkout scope classifier
-        if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}
+        if: ${{ !(github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: |
             scripts/classify_ci_scope.py
@@ -67,7 +68,7 @@ jobs:
             exit 0
           fi
 
-          if [ "$EVENT_ACTION" = "labeled" ] && [ "$EVENT_LABEL" != "run-full-e2e" ]; then
+          if { [ "$EVENT_ACTION" = "labeled" ] || [ "$EVENT_ACTION" = "unlabeled" ]; } && [ "$EVENT_LABEL" != "run-full-e2e" ]; then
             {
               echo "scope_valid=true"
               echo "unrelated_label=true"
@@ -380,7 +381,7 @@ jobs:
 
   dependencySubmissionValidation:
     needs: java-lts
-    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}
+    if: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
@@ -517,7 +518,7 @@ jobs:
 
   dependencyReview:
     name: Dependency Review
-    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}
+    if: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     steps:
@@ -527,7 +528,7 @@ jobs:
           fail-on-severity: moderate
 
   mergeGate:
-    name: ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') && 'Unrelated label' || 'Merge Gate' }}
+    name: ${{ github.event_name != 'pull_request' && 'Main Qualification Gate' || (((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run-full-e2e') && 'Unrelated label' || 'Merge Gate') }}
     needs: [scope, macos-app, macos-15-compat, android-helper, markdown, scripts, dependencySubmissionValidation, dependencyReview]
     if: ${{ always() }}
     runs-on: ubuntu-26.04-arm
