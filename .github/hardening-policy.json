@@ -12,32 +12,43 @@
       "job": "mergeGate",
       "components": [
         {
+          "job": "scope",
+          "name": "Validation scope"
+        },
+        {
           "job": "macos-app",
-          "name": "macOS App Build + Test"
+          "name": "macOS App Build + Test",
+          "expected_if": "${{ needs.scope.outputs.scope_valid != 'true' || (needs.scope.outputs.unrelated_label != 'true' && needs.scope.outputs.macos_required == 'true') }}"
         },
         {
           "job": "macos-15-compat",
-          "name": "macOS 15 Packaged App Compatibility"
+          "name": "macOS 15 Packaged App Compatibility",
+          "expected_if": "${{ needs.scope.outputs.scope_valid != 'true' || (needs.scope.outputs.unrelated_label != 'true' && needs.scope.outputs.full_qualification == 'true') }}"
         },
         {
           "job": "android-helper",
-          "name": "Android Helper Build + Test"
+          "name": "Android Helper Build + Test",
+          "expected_if": "${{ needs.scope.outputs.scope_valid != 'true' || (needs.scope.outputs.unrelated_label != 'true' && needs.scope.outputs.android_required == 'true') }}"
         },
         {
           "job": "markdown",
-          "name": "Documentation Validation"
+          "name": "Documentation Validation",
+          "expected_if": "${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.unrelated_label != 'true' }}"
         },
         {
           "job": "scripts",
-          "name": "Evidence & Tooling Validation"
+          "name": "Evidence & Tooling Validation",
+          "expected_if": "${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.unrelated_label != 'true' }}"
         },
         {
           "job": "dependencySubmissionValidation",
-          "name": "Dependency submission PR validation"
+          "name": "Dependency submission PR validation",
+          "expected_if": "${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}"
         },
         {
           "job": "dependencyReview",
-          "name": "Dependency Review"
+          "name": "Dependency Review",
+          "expected_if": "${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}"
         }
       ],
       "integration_id": 15368

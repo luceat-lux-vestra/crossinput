@@ -1,100 +1,151 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+  workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  java-lts:
-    uses: $/.github/workflows/java-lts.yml
-    permissions: {}
-  macos-app:
-    name: macOS App Build + Test
-    runs-on: xcode-27
-    timeout-minutes: 20
+  scope:
+    name: Validation scope
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      scope_valid: ${{ steps.classify.outputs.scope_valid }}
+      unrelated_label: ${{ steps.classify.outputs.unrelated_label }}
+      full_qualification: ${{ steps.classify.outputs.full_qualification }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      macos_required: ${{ steps.classify.outputs.macos_required }}
+      android_required: ${{ steps.classify.outputs.android_required }}
     steps:
-      - name: Detect documentation-only scope
-        id: scope
+      - name: Checkout scope classifier
+        if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/classify_ci_scope.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify validation scope
+        id: classify
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          changed="$RUNNER_TEMP/pr-changed-files.json"
+          fail_closed() {
+            {
+              echo "scope_valid=false"
+              echo "unrelated_label=false"
+              echo "full_qualification=true"
+              echo "docs_only=false"
+              echo "macos_required=true"
+              echo "android_required=true"
+            } >> "$GITHUB_OUTPUT"
+          }
 
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            python3 scripts/classify_ci_scope.py --event "$EVENT_NAME" >> "$GITHUB_OUTPUT" || fail_closed
             exit 0
           fi
 
-          if ! jq -e '[.[][]] | length > 0' "$changed" >/dev/null; then
-            echo "::warning::Changed-file set is empty or unreadable; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_ACTION" = "labeled" ] && [ "$EVENT_LABEL" != "run-full-e2e" ]; then
+            {
+              echo "scope_valid=true"
+              echo "unrelated_label=true"
+              echo "full_qualification=false"
+              echo "docs_only=false"
+              echo "macos_required=false"
+              echo "android_required=false"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          else
-            docs_only=false
+          if [ ! -f scripts/classify_ci_scope.py ]; then
+            echo "::warning::Scope classifier missing; failing closed."
+            fail_closed
+            exit 0
           fi
 
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "docs-only=$docs_only"
+          pull="$RUNNER_TEMP/scope-pr.json"
+          pages="$RUNNER_TEMP/scope-pr-files.json"
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$pull"; then
+            echo "::warning::Could not fetch PR metadata; failing closed."
+            fail_closed
+            exit 0
+          fi
+          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$pages"; then
+            echo "::warning::Could not fetch PR changed files; failing closed."
+            fail_closed
+            exit 0
+          fi
 
-      - name: Documentation-only fast path
-        if: ${{ steps.scope.outputs.docs_only == 'true' }}
-        run: echo "Documentation-only change; product runtime validation is not applicable."
+          python3 scripts/classify_ci_scope.py \
+            --event "$EVENT_NAME" \
+            --action "$EVENT_ACTION" \
+            --label "$EVENT_LABEL" \
+            --pull "$pull" \
+            --pages "$pages" \
+            --expected-head "$EXPECTED_HEAD" >> "$GITHUB_OUTPUT" || fail_closed
 
+  java-lts:
+    uses: $/.github/workflows/java-lts.yml
+    permissions: {}
+
+  macos-app:
+    name: macOS App Build + Test
+    needs: [scope]
+    if: ${{ needs.scope.outputs.scope_valid != 'true' || (needs.scope.outputs.unrelated_label != 'true' && needs.scope.outputs.macos_required == 'true') }}
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         with:
           persist-credentials: false
+
       - name: Swift Build
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: |
           cd apps/macos
           swift build
 
       - name: Swift Test
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
         run: |
           cd apps/macos
           swift test
 
       - name: Package release app
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}
         run: bash scripts/package-macos.sh release
 
       - name: Packaged app launch smoke
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}
         run: bash scripts/smoke-packaged-app-launch.sh dist/Ampersand.app
 
       - name: Archive packaged app for compatibility smoke
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}
         run: tar -C dist -czf "$RUNNER_TEMP/Ampersand.app.tgz" Ampersand.app
 
       - name: Upload packaged app for compatibility smoke
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ampersand-macos27-candidate
@@ -104,94 +155,44 @@ jobs:
 
   macos-15-compat:
     name: macOS 15 Packaged App Compatibility
-    needs: [macos-app]
+    needs: [scope, macos-app]
+    if: ${{ needs.scope.outputs.scope_valid != 'true' || (needs.scope.outputs.unrelated_label != 'true' && needs.scope.outputs.full_qualification == 'true') }}
     runs-on: macos-15
     timeout-minutes: 10
     steps:
-      - name: Documentation-only fast path
-        if: ${{ needs.macos-app.outputs.docs_only == 'true' }}
-        run: echo "Documentation-only change; packaged app compatibility is not applicable."
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         with:
           persist-credentials: false
 
       - name: Download macOS 27 packaged candidate
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ampersand-macos27-candidate
           path: "${{ runner.temp }}/ampersand-compat"
 
       - name: Extract packaged candidate
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/ampersand-compat/app"
           tar -xzf "$RUNNER_TEMP/ampersand-compat/Ampersand.app.tgz" \
             -C "$RUNNER_TEMP/ampersand-compat/app"
 
       - name: Launch Xcode 27 packaged app on macOS 15
-        if: ${{ needs.macos-app.outputs.docs_only != 'true' }}
         run: |
           bash scripts/smoke-packaged-app-launch.sh \
             "$RUNNER_TEMP/ampersand-compat/app/Ampersand.app"
 
   android-helper:
-    needs: java-lts
+    needs: [scope, java-lts]
+    if: ${{ needs.scope.outputs.scope_valid != 'true' || (needs.scope.outputs.unrelated_label != 'true' && needs.scope.outputs.android_required == 'true') }}
     name: Android Helper Build + Test
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     steps:
-      - name: Detect documentation-only scope
-        id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          changed="$RUNNER_TEMP/pr-changed-files.json"
-
-          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" > "$changed"; then
-            echo "::warning::Could not establish the changed-file set; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! jq -e '[.[][]] | length > 0' "$changed" >/dev/null; then
-            echo "::warning::Changed-file set is empty or unreadable; using full validation."
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if jq -e '
-            [ .[][] | .filename ] as $files
-            | all($files[];
-                . == "README.md"
-                or . == "CONTRIBUTING.md"
-                or . == "AGENTS.md"
-                or test("^docs/.*[.]md$")
-              )
-          ' "$changed" >/dev/null; then
-            docs_only=true
-          else
-            docs_only=false
-          fi
-
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          echo "docs-only=$docs_only"
-
-      - name: Documentation-only fast path
-        if: ${{ steps.scope.outputs.docs_only == 'true' }}
-        run: echo "Documentation-only change; product runtime validation is not applicable."
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         with:
           persist-credentials: false
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         with:
           distribution: temurin
           java-version: ${{ needs.java-lts.outputs.major }}
@@ -205,52 +206,54 @@ jobs:
             android/helper/**/*.gradle*
             android/helper/**/gradle.properties
             android/helper/**/gradle-wrapper.properties
+
       - name: Verify live local latest LTS selection
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: |
           set -euo pipefail
           selected="$(python3 scripts/select-java-lts.py)"
           [[ "$selected" == "$(realpath "$JAVA_HOME")" ]]
           echo "Live latest LTS patch matches setup-java JDK"
+
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
+
       - name: Install Android 17 SDK
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: |
           command -v sdkmanager >/dev/null
           sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+
       - name: Install native ARM64 Android 37 build tools
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: bash scripts/setup-android-arm64-build-tools.sh
+
       - name: Validate Gradle wrapper
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
       - name: "Static guard: no input payload in logs"
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         # Fails closed: missing scanner or undetected planted violation breaks
         # the job (the previous inline `rg` call false-greened without ripgrep).
         run: scripts/check-log-guard.sh
+
       - name: Gradle Build
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         run: |
           cd android/helper
           chmod +x gradlew
           ./gradlew assembleDebug --console=plain
 
       - name: Gradle Test
-        if: ${{ steps.scope.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
         run: |
           cd android/helper
           chmod +x gradlew
           ./gradlew test --console=plain
+
       - name: Verify Java LTS / Android 17 toolchain
-        if: ${{ steps.scope.outputs.docs_only != 'true' }}
         env:
           JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
         run: scripts/check-android-toolchain.sh
 
   markdown:
     name: Documentation Validation
+    needs: [scope]
+    if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.unrelated_label != 'true' }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     steps:
@@ -267,6 +270,8 @@ jobs:
 
   scripts:
     name: Evidence & Tooling Validation
+    needs: [scope]
+    if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.unrelated_label != 'true' }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     steps:
@@ -296,6 +301,8 @@ jobs:
         run: python3 scripts/check-workflow-policy.py
       - name: "Repository hardening policy fixtures"
         run: python3 scripts/test-workflow-policy.py
+      - name: "CI validation scope classifier self-test"
+        run: python3 scripts/classify_ci_scope.py --self-test
       - name: "Latest Java LTS local selection fixtures"
         run: python3 scripts/select-java-lts.py --self-test
       - name: "Release CodeQL SARIF negative controls"
@@ -371,9 +378,9 @@ jobs:
         # validation, and fail-closed behavior are pinned here.
         run: python3 scripts/test-handoff-stability-analyzer.py
 
-
   dependencySubmissionValidation:
     needs: java-lts
+    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}
     name: Dependency submission PR validation
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
@@ -510,6 +517,7 @@ jobs:
 
   dependencyReview:
     name: Dependency Review
+    if: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     steps:
@@ -519,14 +527,22 @@ jobs:
           fail-on-severity: moderate
 
   mergeGate:
-    name: Merge Gate
-    needs: [macos-app, macos-15-compat, android-helper, markdown, scripts, dependencySubmissionValidation, dependencyReview]
+    name: ${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'run-full-e2e') && 'Unrelated label' || 'Merge Gate' }}
+    needs: [scope, macos-app, macos-15-compat, android-helper, markdown, scripts, dependencySubmissionValidation, dependencyReview]
     if: ${{ always() }}
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     steps:
       - name: Require every merge-gate component to succeed
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_VALID: ${{ needs.scope.outputs.scope_valid }}
+          UNRELATED_LABEL: ${{ needs.scope.outputs.unrelated_label }}
+          FULL_QUALIFICATION: ${{ needs.scope.outputs.full_qualification }}
+          DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
+          MACOS_REQUIRED: ${{ needs.scope.outputs.macos_required }}
+          ANDROID_REQUIRED: ${{ needs.scope.outputs.android_required }}
           MACOS_RESULT: ${{ needs['macos-app'].result }}
           MACOS_COMPAT_RESULT: ${{ needs['macos-15-compat'].result }}
           ANDROID_RESULT: ${{ needs['android-helper'].result }}
@@ -538,21 +554,80 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for entry in \
-            "macOS App Build + Test=$MACOS_RESULT" \
-            "macOS 15 Packaged App Compatibility=$MACOS_COMPAT_RESULT" \
-            "Android Helper Build + Test=$ANDROID_RESULT" \
-            "Documentation Validation=$DOCS_RESULT" \
-            "Evidence & Tooling Validation=$TOOLING_RESULT" \
-            "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_RESULT" \
-            "Dependency Review=$DEPENDENCY_RESULT"
-          do
-            name="${entry%%=*}"
-            result="${entry#*=}"
+
+          if [ "$SCOPE_RESULT" != "success" ]; then
+            echo "::error::Validation scope concluded '$SCOPE_RESULT'; Merge Gate remains closed."
+            exit 1
+          fi
+
+          for flag in "$SCOPE_VALID" "$UNRELATED_LABEL" "$FULL_QUALIFICATION" "$DOCS_ONLY" "$MACOS_REQUIRED" "$ANDROID_REQUIRED"; do
+            case "$flag" in
+              true|false) ;;
+              *)
+                echo "::error::Validation scope output is invalid: '$flag'"
+                exit 1
+                ;;
+            esac
+          done
+
+          if [ "$UNRELATED_LABEL" = "true" ]; then
+            if [ "$SCOPE_VALID" != "true" ] || [ "$FULL_QUALIFICATION" != "false" ] || [ "$DOCS_ONLY" != "false" ] || [ "$MACOS_REQUIRED" != "false" ] || [ "$ANDROID_REQUIRED" != "false" ]; then
+              echo "::error::Unrelated-label scope outputs diverged."
+              exit 1
+            fi
+            echo "Unrelated PR label edit ignored without rerunning checks."
+            exit 0
+          fi
+
+          if [ "$SCOPE_VALID" != "true" ] && { [ "$FULL_QUALIFICATION" != "true" ] || [ "$MACOS_REQUIRED" != "true" ] || [ "$ANDROID_REQUIRED" != "true" ]; }; then
+            echo "::error::Fail-closed scope violated when scope_valid=false."
+            failed=1
+          fi
+
+          if [ "$FULL_QUALIFICATION" = "true" ] && { [ "$DOCS_ONLY" != "false" ] || [ "$MACOS_REQUIRED" != "true" ] || [ "$ANDROID_REQUIRED" != "true" ]; }; then
+            echo "::error::Full qualification flags diverged."
+            failed=1
+          fi
+
+          if [ "$DOCS_ONLY" = "true" ] && { [ "$MACOS_REQUIRED" != "false" ] || [ "$ANDROID_REQUIRED" != "false" ]; }; then
+            echo "::error::docs_only=true must skip runtime jobs only when flags match."
+            failed=1
+          fi
+
+          require_unconditional() {
+            local entry="$1"
+            local name="${entry%%=*}"
+            local result="${entry#*=}"
             if [ "$result" != "success" ]; then
               echo "::error::$name concluded '$result'; Merge Gate remains closed."
               failed=1
             fi
-          done
-          exit "$failed"
+          }
 
+          require_conditional() {
+            local required="$1"
+            local entry="$2"
+            local name="${entry%%=*}"
+            local result="${entry#*=}"
+            if [ "$required" = "true" ]; then
+              require_unconditional "$entry"
+            elif [ "$result" != "skipped" ] && [ "$result" != "success" ]; then
+              echo "::error::$name was not required but concluded '$result'; Merge Gate remains closed."
+              failed=1
+            fi
+          }
+
+          pr_required="false"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            pr_required="true"
+          fi
+
+          require_unconditional "Documentation Validation=$DOCS_RESULT"
+          require_unconditional "Evidence & Tooling Validation=$TOOLING_RESULT"
+          require_conditional "$MACOS_REQUIRED" "macOS App Build + Test=$MACOS_RESULT"
+          require_conditional "$FULL_QUALIFICATION" "macOS 15 Packaged App Compatibility=$MACOS_COMPAT_RESULT"
+          require_conditional "$ANDROID_REQUIRED" "Android Helper Build + Test=$ANDROID_RESULT"
+          require_conditional "$pr_required" "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_RESULT"
+          require_conditional "$pr_required" "Dependency Review=$DEPENDENCY_RESULT"
+
+          exit "$failed"

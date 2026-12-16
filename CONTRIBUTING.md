@@ -14,14 +14,13 @@
 
 ## CI scope
 
-A documentation-only PR gets the bounded fast path only when every changed file
-is `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or Markdown under `docs/**`.
-macOS/Android runtime work is skipped, while documentation, evidence/tooling,
-and dependency validation remain active. The required `Merge Gate` aggregates seven internal component jobs, including
-read-only PR validation of Android Dependency Submission changes, and succeeds
-only when all seven succeed.
-Mixed or unprovable scope runs the full validation set. Protocol, workflow,
-tooling, source, and build files are never treated as documentation-only.
+Pull requests use a fail-closed two-tier validation classifier (`scripts/classify_ci_scope.py`):
+
+- **Documentation-only PRs** (`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, or Markdown under `docs/**` only): skip macOS/Android runtime builds, while documentation, evidence/tooling, and PR dependency validation remain active.
+- **Component-scoped Fast PRs**: PRs touching only `android/**` run Android + shared tooling/docs/dependency checks and skip macOS builds; PRs touching only `apps/macos/**` run macOS build/test + shared tooling/docs/dependency checks and skip Android builds. Both skip the release packaging + `macos-15` cross-version compatibility smoke by default.
+- **Full qualification** (`push` to `main`, `workflow_dispatch`, non-draft PRs labeled `run-full-e2e`, or any fail-closed fallback when scope cannot be proved): runs both runtime jobs, macOS release packaging/smoke, and `macOS 15 Packaged App Compatibility`.
+
+The required `Merge Gate` aggregates eight internal component jobs (`Validation scope`, `macOS App Build + Test`, `macOS 15 Packaged App Compatibility`, `Android Helper Build + Test`, `Documentation Validation`, `Evidence & Tooling Validation`, `Dependency submission PR validation`, and `Dependency Review`) and requires every applicable component to pass while failing closed on unexpected skips or failures. Protocol, workflow, tooling, source, and build files are never treated as documentation-only.
 
 ## GitHub Actions lifecycle
 
