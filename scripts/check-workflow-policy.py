@@ -207,9 +207,14 @@ def check_android_dependency_submission_contract(workflows, findings):
     if adapter.get("name") != "Dependency submission PR validation":
         findings.add("ANDROID_DEPS_SUBMISSION", adapter_where,
                      "PR dependency adapter job name drifted")
-    if adapter.get("if") is not None:
+    expected_pr_if = (
+        "${{ github.event_name == 'pull_request' && "
+        "!((github.event.action == 'labeled' || github.event.action == 'unlabeled') "
+        "&& github.event.label.name != 'run-full-e2e') }}"
+    )
+    if adapter.get("if") != expected_pr_if:
         findings.add("ANDROID_DEPS_SUBMISSION", adapter_where,
-                     "PR dependency adapter must remain an unconditional gate component")
+                     "PR dependency adapter must keep the exact PR/label job guard")
     if adapter.get("permissions") != {"contents": "read", "pull-requests": "read"}:
         findings.add("ANDROID_DEPS_SUBMISSION", adapter_where,
                      "PR dependency adapter permissions must be exactly read-only contents/pull-requests")
@@ -582,7 +587,15 @@ def check_required_gates(workflows, policy, findings):
             findings.add("GATE_MISSING_JOB", where,
                          f"required context {context!r} has no producing job {job_id!r}")
             continue
-        if job.get("name") != context:
+        expected_gate_name = context
+        if filename == "ci.yml" and context == "Merge Gate":
+            expected_gate_name = (
+                "${{ github.event_name != 'pull_request' && 'Main Qualification Gate' || "
+                "(((github.event.action == 'labeled' || github.event.action == 'unlabeled') && "
+                "github.event.label.name != 'run-full-e2e') "
+                "&& 'Unrelated label' || 'Merge Gate') }}"
+            )
+        if job.get("name") != expected_gate_name:
             findings.add("GATE_NAME_DRIFT", where,
                          f"job name {job.get('name')!r} no longer produces required context "
                          f"{context!r}; the ruleset check would never report")
@@ -602,6 +615,7 @@ def check_required_gates(workflows, policy, findings):
             for component in components:
                 component_id = component["job"]
                 expected_name = component["name"]
+                expected_if = component.get("expected_if")
                 component_where = f"{filename}:{component_id}"
                 component_job = jobs.get(component_id)
                 if component_job is None:
@@ -614,11 +628,12 @@ def check_required_gates(workflows, policy, findings):
                         component_where,
                         f"component name {component_job.get('name')!r}, expected {expected_name!r}",
                     )
-                if component_job.get("if") is not None:
+                if component_job.get("if") != expected_if:
                     findings.add(
                         "GATE_CONDITIONAL",
                         component_where,
-                        "Merge Gate component has a job-level if condition and can disappear",
+                        f"Merge Gate component condition {component_job.get('if')!r} "
+                        f"drifted from expected {expected_if!r}",
                     )
                 if component_job.get("continue-on-error"):
                     findings.add("GATE_FAIL_OPEN", component_where,
@@ -716,65 +731,138 @@ def check_required_gates(workflows, policy, findings):
                              f"declared producer in .github/hardening-policy.json")
 
 
-def check_docs_only_fast_path(workflows, findings):
-    """Keep the bounded documentation fast path narrow and fail-closed."""
+def check_docs_only_fast_path(workflows, findings, root=None):
+    """Keep the centralized two-tier scope classifier narrow and fail-closed."""
     workflow = workflows.get("ci.yml")
     if workflow is None:
         findings.add("CI_SCOPE_POLICY", "ci.yml", "CI workflow is missing")
         return
 
-    expected_exact = {"README.md", "CONTRIBUTING.md", "AGENTS.md"}
-    expected_regex = 'test("^docs/.*[.]md$")'
-
-    for job_id in ("macos-app", "android-helper"):
-        job = (workflow.get("jobs") or {}).get(job_id)
-        where = f"ci.yml:{job_id}"
-        if job is None:
-            findings.add("CI_SCOPE_POLICY", where, "docs-only product job is missing")
-            continue
-
-        steps = [step for step in steps_of(job) if isinstance(step, dict)]
-        scope_steps = [step for step in steps if step.get("name") == "Detect documentation-only scope"]
-        if len(scope_steps) != 1:
-            findings.add("CI_SCOPE_POLICY", where,
-                         "expected exactly one documentation-only scope detector")
-            continue
-
-        run = str(scope_steps[0].get("run") or "")
-        exact_paths = set(re.findall(r'\. == "([^"]+)"', run))
-        if exact_paths != expected_exact or expected_regex not in run:
+    jobs = workflow.get("jobs") or {}
+    scope_job = jobs.get("scope")
+    if not isinstance(scope_job, dict):
+        findings.add("CI_SCOPE_POLICY", "ci.yml:scope", "central scope job is missing")
+    else:
+        required_outputs = {
+            "scope_valid",
+            "unrelated_label",
+            "full_qualification",
+            "docs_only",
+            "macos_required",
+            "android_required",
+            "pr_draft",
+        }
+        outputs = scope_job.get("outputs") or {}
+        if not required_outputs.issubset(outputs.keys()):
             findings.add(
                 "CI_SCOPE_POLICY",
-                where,
-                f"docs-only allowlist drifted: exact={sorted(exact_paths)!r}",
+                "ci.yml:scope",
+                f"scope job outputs drifted: missing {sorted(required_outputs - set(outputs.keys()))!r}",
             )
-        for fragment in (
-            "gh api --paginate --slurp",
-            "Could not establish the changed-file set; using full validation.",
-            "Changed-file set is empty or unreadable; using full validation.",
-            'echo "docs_only=false" >> "$GITHUB_OUTPUT"',
-        ):
-            if fragment not in run:
-                findings.add("CI_SCOPE_POLICY", where,
-                             f"scope detector lost fail-closed fragment {fragment!r}")
+        else:
+            for output_key in sorted(required_outputs):
+                expected_expr = f"${{{{ steps.classify.outputs.{output_key} }}}}"
+                if str(outputs.get(output_key) or "").strip() != expected_expr:
+                    findings.add(
+                        "CI_SCOPE_POLICY",
+                        "ci.yml:scope",
+                        f"scope output {output_key!r} drifted from {expected_expr!r}",
+                    )
+        checkout_steps = [
+            step for step in steps_of(scope_job)
+            if isinstance(step, dict) and step.get("name") == "Checkout scope classifier"
+        ]
+        expected_base_ref = (
+            "${{ github.event_name == 'pull_request' && "
+            "github.event.pull_request.base.sha || github.sha }}"
+        )
+        if len(checkout_steps) != 1:
+            findings.add("CI_SCOPE_POLICY", "ci.yml:scope",
+                         "expected exactly one 'Checkout scope classifier' step")
+        elif (checkout_steps[0].get("with") or {}).get("ref") != expected_base_ref:
+            findings.add("CI_SCOPE_POLICY", "ci.yml:scope",
+                         "scope classifier checkout must pin trusted base SHA")
+        classify_steps = [
+            step for step in steps_of(scope_job)
+            if isinstance(step, dict) and step.get("name") == "Classify validation scope"
+        ]
+        if len(classify_steps) != 1:
+            findings.add("CI_SCOPE_POLICY", "ci.yml:scope",
+                         "expected exactly one 'Classify validation scope' step")
+        else:
+            run = str(classify_steps[0].get("run") or "")
+            for fragment in (
+                "fail_closed()",
+                "scope_valid=false",
+                "scripts/classify_ci_scope.py",
+                "gh api --paginate --slurp",
+                "|| fail_closed",
+            ):
+                if fragment not in run:
+                    findings.add(
+                        "CI_SCOPE_POLICY",
+                        "ci.yml:scope",
+                        f"scope classifier step lost fail-closed fragment {fragment!r}",
+                    )
 
-        placeholders = [step for step in steps
-                        if step.get("name") == "Documentation-only fast path"]
-        if len(placeholders) != 1 or "steps.scope.outputs.docs_only == 'true'" not in str(
-                placeholders[0].get("if") if placeholders else ""):
-            findings.add("CI_SCOPE_POLICY", where,
-                         "documentation-only success placeholder is missing or conditional drifted")
+    scripts_job = jobs.get("scripts")
+    if not isinstance(scripts_job, dict):
+        findings.add("CI_SCOPE_POLICY", "ci.yml:scripts", "scripts job is missing")
+    else:
+        has_scope_self_test = any(
+            str(step.get("run") or "").strip() == "python3 scripts/classify_ci_scope.py --self-test"
+            and step.get("if") is None
+            and "continue-on-error" not in step
+            for step in steps_of(scripts_job)
+            if isinstance(step, dict)
+        )
+        if not has_scope_self_test:
+            findings.add("CI_SCOPE_POLICY", "ci.yml:scripts",
+                         "scripts job must unconditionally execute exact 'python3 scripts/classify_ci_scope.py --self-test'")
 
-        for step in steps:
-            if step in scope_steps or step in placeholders:
-                continue
-            condition = str(step.get("if") or "")
-            if "steps.scope.outputs.docs_only != 'true'" not in condition:
+    macos_job = jobs.get("macos-app")
+    if isinstance(macos_job, dict):
+        expected_full_guard = (
+            "${{ needs.scope.outputs.scope_valid != 'true' || "
+            "needs.scope.outputs.full_qualification == 'true' }}"
+        )
+        release_step_names = {
+            "Package release app",
+            "Packaged app launch smoke",
+            "Archive packaged app for compatibility smoke",
+            "Upload packaged app for compatibility smoke",
+        }
+        steps_by_name = {
+            step.get("name"): step
+            for step in steps_of(macos_job)
+            if isinstance(step, dict) and step.get("name") in release_step_names
+        }
+        for step_name in sorted(release_step_names):
+            step = steps_by_name.get(step_name)
+            if step is None or str(step.get("if") or "").strip() != expected_full_guard:
                 findings.add(
                     "CI_SCOPE_POLICY",
-                    where,
-                    f"step {step.get('name') or step.get('uses')!r} is not guarded by full-validation scope",
+                    "ci.yml:macos-app",
+                    f"release qualification step {step_name!r} lost exact fail-closed full_qualification guard",
                 )
+
+    if root is not None:
+        classifier_path = os.path.join(root, "scripts", "classify_ci_scope.py")
+        if os.path.isfile(classifier_path):
+            try:
+                classifier_src = open(classifier_path, "r", encoding="utf-8").read()
+            except OSError as error:
+                findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
+                             f"unreadable scope classifier: {error}")
+            else:
+                expected_doc_line = 'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md"})'
+                expected_doc_re = 'DOC_MD_RE = re.compile(r"^docs/.*\\.md\\Z")'
+                if expected_doc_line not in classifier_src or expected_doc_re not in classifier_src:
+                    findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
+                                 "docs-only allowlist drifted from policy")
+        elif os.path.isdir(os.path.join(root, "scripts")):
+            findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
+                         "scripts/classify_ci_scope.py is missing")
 
 
 def check_staged_gates(workflows, policy, findings):
@@ -1038,7 +1126,7 @@ def check_runner_policy(root, workflows, policy, findings):
         live_steps = [step for step in steps_of(live_job)
                       if step.get("name") == "Verify live local latest LTS selection"]
         if (len(live_steps) != 1 or
-                live_steps[0].get("if") != "${{ steps.scope.outputs.docs_only != 'true' }}" or
+                live_steps[0].get("if") is not None or
                 "continue-on-error" in live_steps[0] or
                 str(live_steps[0].get("run", "")).strip() != (
                     'set -euo pipefail\n'
@@ -1690,7 +1778,7 @@ def main():
     check_workflow_lifecycle(args.root, findings)
     check_required_gates(workflows, policy, findings)
     check_staged_gates(workflows, policy, findings)
-    check_docs_only_fast_path(workflows, findings)
+    check_docs_only_fast_path(workflows, findings, root=args.root)
     check_action_pins(workflows, findings)
     check_permissions(workflows, policy, findings)
     check_trust_boundaries(workflows, policy, findings)

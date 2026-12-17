@@ -81,6 +81,10 @@ def positive_case(name, mutate):
         root = os.path.join(tmp, "repo")
         os.makedirs(root)
         shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(root, ".github"))
+        classifier_src = os.path.join(ROOT, "scripts", "classify_ci_scope.py")
+        if os.path.isfile(classifier_src):
+            os.makedirs(os.path.join(root, "scripts"), exist_ok=True)
+            shutil.copy2(classifier_src, os.path.join(root, "scripts", "classify_ci_scope.py"))
         mutate(root)
         status, output = run_checker(root)
         if status != 0:
@@ -104,6 +108,10 @@ def case(name, mutate, expect_code):
         root = os.path.join(tmp, "repo")
         os.makedirs(root)
         shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(root, ".github"))
+        classifier_src = os.path.join(ROOT, "scripts", "classify_ci_scope.py")
+        if os.path.isfile(classifier_src):
+            os.makedirs(os.path.join(root, "scripts"), exist_ok=True)
+            shutil.copy2(classifier_src, os.path.join(root, "scripts", "classify_ci_scope.py"))
         mutate(root)
         status, output = run_checker(root)
         if status != 1:
@@ -168,36 +176,176 @@ def remove_actionlint_runner_override(root):
 
 
 def gate_behavior():
-    # Exercise the actual verdict rather than freezing shell implementation details.
+    # Exercise the actual two-tier Merge Gate verdict rather than freezing shell details.
     sys.path.insert(0, os.path.join(HERE, "lib"))
     import workflow_yaml
 
     gate = workflow_yaml.load_file(workflow(ROOT, "ci.yml"))["jobs"]["mergeGate"]
     step = gate["steps"][0]
-    names = {}
-    for variable, expression in step["env"].items():
-        match = re.fullmatch(
+    env_map = step["env"]
+    result_vars = {}
+    scope_output_vars = {}
+    event_var = None
+    for variable, expression in env_map.items():
+        res_match = re.fullmatch(
             r"\$\{\{\s*needs(?:\['([^']+)'\]|\.([\w-]+))\.result\s*\}\}", expression
         )
-        if not match:
-            FAILURES.append(f"Merge Gate: unrecognized result binding {variable}")
-            return
-        names[variable] = match.group(1) or match.group(2)
-    if set(names.values()) != set(gate["needs"]) or len(names) != len(gate["needs"]):
+        if res_match:
+            result_vars[res_match.group(1) or res_match.group(2)] = variable
+            continue
+        out_match = re.fullmatch(
+            r"\$\{\{\s*needs\.scope\.outputs\.([\w-]+)\s*\}\}", expression
+        )
+        if out_match:
+            scope_output_vars[out_match.group(1)] = variable
+            continue
+        if expression == "${{ github.event_name }}":
+            event_var = variable
+            continue
+        FAILURES.append(f"Merge Gate: unrecognized env binding {variable}={expression!r}")
+        return
+    expected_outputs = {
+        "scope_valid",
+        "unrelated_label",
+        "full_qualification",
+        "docs_only",
+        "macos_required",
+        "android_required",
+        "pr_draft",
+    }
+    if event_var is None or set(scope_output_vars) != expected_outputs:
+        FAILURES.append("Merge Gate: missing or unexpected scope output bindings")
+        return
+    if set(result_vars) != set(gate["needs"]) or len(result_vars) != len(gate["needs"]):
         FAILURES.append("Merge Gate: every dependency must supply one result")
         return
 
-    success = dict.fromkeys(names, "success")
-    cases = [("all success", success, True)]
-    for variable in names:
-        for result in ("failure", "cancelled", "skipped", ""):
-            cases.append((f"{variable}={result!r}", {**success, variable: result}, False))
+    def build_env(*, event="pull_request", outputs=None, results=None):
+        eff_outputs = {
+            "scope_valid": "true",
+            "unrelated_label": "false",
+            "full_qualification": "false",
+            "docs_only": "false",
+            "macos_required": "true",
+            "android_required": "true",
+            "pr_draft": "false",
+            **(outputs or {}),
+        }
+        eff_results = {
+            "scope": "success",
+            "macos-app": "success",
+            "macos-15-compat": "skipped",
+            "android-helper": "success",
+            "markdown": "success",
+            "scripts": "success",
+            "dependencySubmissionValidation": "success",
+            "dependencyReview": "success",
+            **(results or {}),
+        }
+        env = {event_var: event}
+        for key, var in scope_output_vars.items():
+            env[var] = eff_outputs[key]
+        for job_id, var in result_vars.items():
+            env[var] = eff_results[job_id]
+        return env
+
+    cases = [
+        ("fast PR both required", build_env(), True),
+        (
+            "android-only PR",
+            build_env(outputs={"macos_required": "false"}, results={"macos-app": "skipped"}),
+            True,
+        ),
+        (
+            "macos-only PR",
+            build_env(outputs={"android_required": "false"}, results={"android-helper": "skipped"}),
+            True,
+        ),
+        (
+            "docs-only PR",
+            build_env(
+                outputs={"docs_only": "true", "macos_required": "false", "android_required": "false"},
+                results={"macos-app": "skipped", "android-helper": "skipped"},
+            ),
+            True,
+        ),
+        (
+            "full PR qualification",
+            build_env(outputs={"full_qualification": "true"}, results={"macos-15-compat": "success"}),
+            True,
+        ),
+        (
+            "unrelated label PR",
+            build_env(
+                outputs={"unrelated_label": "true", "macos_required": "false", "android_required": "false"},
+                results={
+                    "macos-app": "skipped",
+                    "macos-15-compat": "skipped",
+                    "android-helper": "skipped",
+                    "markdown": "skipped",
+                    "scripts": "skipped",
+                    "dependencySubmissionValidation": "skipped",
+                    "dependencyReview": "skipped",
+                },
+            ),
+            True,
+        ),
+        (
+            "fail-closed fallback PR",
+            build_env(
+                outputs={"scope_valid": "false", "full_qualification": "true"},
+                results={"macos-15-compat": "success"},
+            ),
+            True,
+        ),
+        (
+            "push main qualification",
+            build_env(
+                event="push",
+                outputs={"full_qualification": "true"},
+                results={
+                    "macos-15-compat": "success",
+                    "dependencySubmissionValidation": "skipped",
+                    "dependencyReview": "skipped",
+                },
+            ),
+            True,
+        ),
+        ("required android skipped on fast PR", build_env(results={"android-helper": "skipped"}), False),
+        (
+            "optional compat failed on fast PR",
+            build_env(results={"macos-15-compat": "failure"}),
+            False,
+        ),
+        (
+            "full PR missing compat",
+            build_env(outputs={"full_qualification": "true"}, results={"macos-15-compat": "skipped"}),
+            False,
+        ),
+        (
+            "docs-only flag mismatch",
+            build_env(outputs={"docs_only": "true"}),
+            False,
+        ),
+        (
+            "fail-closed flag mismatch",
+            build_env(outputs={"scope_valid": "false", "full_qualification": "false"}),
+            False,
+        ),
+        ("invalid scope flag", build_env(outputs={"macos_required": ""}), False),
+    ]
+    for job_id, var in result_vars.items():
+        if job_id == "macos-15-compat":
+            continue
+        cases.append((f"{job_id}=failure", build_env(results={job_id: "failure"}), False))
     for label, results, expected in cases:
         env = {**os.environ, **results}
         run = subprocess.run(["bash", "-c", step["run"]], env=env,
                              capture_output=True, text=True, check=False)
         if (run.returncode == 0) != expected:
-            FAILURES.append(f"Merge Gate {label}: unexpected exit {run.returncode}")
+            FAILURES.append(
+                f"Merge Gate {label}: unexpected exit {run.returncode}\n{run.stderr}"
+            )
     print(f"  exercised {len(cases)} Merge Gate result cases")
 
 
@@ -267,8 +415,8 @@ def main():
     case("Merge Gate cannot omit a component",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             "needs: [macos-app, macos-15-compat, android-helper, markdown, scripts, dependencySubmissionValidation, dependencyReview]",
-             "needs: [macos-app, macos-15-compat, android-helper, markdown, scripts]",
+             "needs: [scope, macos-app, macos-15-compat, android-helper, markdown, scripts, dependencySubmissionValidation, dependencyReview]",
+             "needs: [scope, macos-app, macos-15-compat, android-helper, markdown, scripts]",
              1),
          "GATE_AGGREGATE")
 
@@ -282,10 +430,16 @@ def main():
 
     # A skipped job reports success to a required check.
     case("condition on required job",
-         lambda root: edit(workflow(root, "ci.yml"),
-                           "  markdown:\n    name: Documentation Validation\n",
-                           "  markdown:\n    name: Documentation Validation\n"
-                           "    if: github.actor != 'dependabot[bot]'\n"),
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "  markdown:\n"
+             "    name: Documentation Validation\n"
+             "    needs: [scope]\n"
+             "    if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.unrelated_label != 'true' }}\n",
+             "  markdown:\n"
+             "    name: Documentation Validation\n"
+             "    needs: [scope]\n"
+             "    if: github.actor != 'dependabot[bot]'\n"),
          "GATE_CONDITIONAL")
 
     case("pull_request_target on required gate",
@@ -321,19 +475,61 @@ def main():
 
     case("docs-only allowlist cannot include workflow files",
          lambda root: edit(
-             workflow(root, "ci.yml"),
-             'or . == "AGENTS.md"\n',
-             'or . == "AGENTS.md"\n'
-             '                or . == ".github/workflows/ci.yml"\n',
+             os.path.join(root, "scripts", "classify_ci_scope.py"),
+             'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md"})',
+             'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md", ".github/workflows/ci.yml"})',
              1),
          "CI_SCOPE_POLICY")
 
-    case("docs-only runtime guard cannot disappear",
+    case("release packaging full qualification guard cannot disappear",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             "      - name: Swift Build\n"
-             "        if: ${{ steps.scope.outputs.docs_only != 'true' }}",
-             "      - name: Swift Build",
+             "      - name: Package release app\n"
+             "        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}",
+             "      - name: Package release app",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("scope classifier checkout must pin trusted base SHA",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}\n",
+             "",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("classifier self-test step cannot be disabled with if",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             '      - name: "CI validation scope classifier self-test"\n',
+             '      - name: "CI validation scope classifier self-test"\n'
+             '        if: ${{ false }}\n',
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("classifier self-test step cannot be replaced with a print",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "        run: python3 scripts/classify_ci_scope.py --self-test\n",
+             "        run: echo python3 scripts/classify_ci_scope.py --self-test\n",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("scope outputs cannot swap macOS and Android bindings",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      macos_required: ${{ steps.classify.outputs.macos_required }}\n",
+             "      macos_required: ${{ steps.classify.outputs.android_required }}\n",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("release packaging guard cannot be bypassed with trailing condition",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      - name: Packaged app launch smoke\n"
+             "        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true' }}",
+             "      - name: Packaged app launch smoke\n"
+             "        if: ${{ (needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.full_qualification == 'true') && false }}",
              1),
          "CI_SCOPE_POLICY")
 
@@ -623,8 +819,8 @@ def main():
     case("Android PR dependency adapter cannot gain write authority",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             "      pull-requests: read\n",
-             "      pull-requests: write\n", 1),
+             "    timeout-minutes: 20\n    permissions:\n      contents: read\n      pull-requests: read\n",
+             "    timeout-minutes: 20\n    permissions:\n      contents: read\n      pull-requests: write\n", 1),
          "ANDROID_DEPS_SUBMISSION")
     case("Android PR dependency adapter action pin must match production",
          lambda root: edit(
@@ -641,7 +837,7 @@ def main():
     case("Merge Gate must aggregate Android dependency adapter result",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             '            "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_RESULT" \\\n',
+             '          require_conditional "$pr_required" "Dependency submission PR validation=$DEPENDENCY_SUBMISSION_RESULT"\n',
              "", 1),
          "ANDROID_DEPS_SUBMISSION")
 

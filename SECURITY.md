@@ -52,10 +52,15 @@ initial-adoption residuals remain owned by #304.
 
 - **Required check on `main`:** `Merge Gate`. The active ruleset requires this single
   aggregate context without native strict base freshness, requires review-thread resolution, and
-  allows squash-only merges. `Merge Gate` is produced by `ci.yml` and fails unless all
-  seven internal components succeed: `macOS App Build + Test`, `macOS 15 Packaged App Compatibility`,
-  `Android Helper Build + Test`, `Documentation Validation`, `Evidence & Tooling Validation`,
-  `Dependency submission PR validation`, and `Dependency Review`.
+  allows squash-only merges. On substantive PR events, `Merge Gate` is produced by `ci.yml` and
+  aggregates eight internal component jobs via fail-closed two-tier scoping: `Validation scope`,
+  `macOS App Build + Test`, `macOS 15 Packaged App Compatibility`, `Android Helper Build + Test`,
+  `Documentation Validation`, `Evidence & Tooling Validation`,
+  `Dependency submission PR validation`, and `Dependency Review`. Component-scoped Fast PR runs may
+  skip unrelated runtime builds or packaged cross-version compatibility, whereas `push: main`
+  and `workflow_dispatch` (`Main Qualification Gate`), non-draft PRs labeled `run-full-e2e`, and
+  fail-closed fallbacks run both runtime builds, macOS release packaging, and packaged compatibility
+  smoke (`Dependency submission PR validation` and `Dependency Review` remain PR-only).
 - **Code scanning authority:** the custom `.github/workflows/codeql.yml` workflow is the
   single authority. Actions, Java/Kotlin, Python, and Swift are active on the pinned
   official action-managed bundle. CodeQL 2.27.1 restored support for the maintained
