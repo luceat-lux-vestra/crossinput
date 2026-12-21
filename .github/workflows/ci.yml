@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_android_candidate:
+        description: Upload the debug Android helper for a paired device test
+        type: boolean
+        default: false
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
 
@@ -263,6 +268,31 @@ jobs:
         env:
           JAVA_LTS_MAJOR: ${{ needs.java-lts.outputs.major }}
         run: scripts/check-android-toolchain.sh
+
+      - name: Stage verified Android helper candidate
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_android_candidate == true
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          apk="$GITHUB_WORKSPACE/android/helper/app/build/outputs/apk/debug/app-debug.apk"
+          out="$RUNNER_TEMP/crossinput-android-helper-candidate"
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$apk"
+          mkdir -p "$out"
+          install -m 0644 "$apk" "$out/crossinput-helper-debug.apk"
+          printf 'source_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$EXPECTED_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$out/provenance.txt"
+          (cd "$out" && sha256sum crossinput-helper-debug.apk > SHA256SUMS)
+
+      - name: Upload Android helper candidate
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_android_candidate == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crossinput-android-helper-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/crossinput-android-helper-candidate
+          if-no-files-found: error
+          retention-days: 1
 
   markdown:
     name: Documentation Validation
