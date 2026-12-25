@@ -1,6 +1,6 @@
 # CrossInput device and product operating boundaries
 
-This repository-local contract preserves the device, architecture, privacy, evidence, and workflow-specific obligations formerly in AGENTS.md. [Agent instructions](../../AGENTS.md) identify the shared execution/recovery reference for governed maintainer work. Accepted ADRs and [architecture](../architecture.md), [product](../product.md), [protocol](../../protocol/protocol.md), [testing](../testing.md), and [release provenance](../release-provenance.md) own their domain semantics. Reconcile conflicts before dependent work.
+This repository-local contract preserves the device, architecture, privacy, evidence, and workflow-specific obligations formerly in AGENTS.md. [Shared policy reference](../../AGENTS.md#shared-policy-reference) identifies the approved runtime-resolved EG-AI-001 execution and recovery contracts for governed maintainer work. Accepted ADRs and [architecture](../architecture.md), [product](../product.md), [protocol](../../protocol/protocol.md), [testing](../testing.md), and [release provenance](../release-provenance.md) own their domain semantics. Reconcile conflicts before dependent work.
 
 ## Product baseline
 
@@ -56,7 +56,7 @@ Preserve validated product behavior, device/protocol facts, safety invariants, a
 ## Workflow
 
 1. Read the relevant product, architecture, ADR, protocol, and testing docs before working.
-2. Create or identify a GitHub issue before implementation (labels required: `type/*`, `area/*`, `priority/*`). The owner-authorized maintainer keeps the work checkpoint under the shared recovery reference; independent device evidence retains its own record.
+2. Create or identify a GitHub issue before implementation (labels required: `type/*`, `area/*`, `priority/*`). The owner-authorized maintainer keeps the single latest-state work checkpoint under the [shared recovery reference](../../AGENTS.md#shared-policy-reference); independent target-specific device evidence retains its own record.
 3. Keep changes bounded to the issue's responsibility and accepted architecture. “Bounded” means one independently reviewable purpose, not preserving old files/classes or artificially minimizing the diff. Do not mix product/protocol/transport migrations into unrelated fixes.
 4. After code changes: build + lint + related tests.
 5. Record verification results in `docs/research/` or in issues/PRs.
