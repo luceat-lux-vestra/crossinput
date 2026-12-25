@@ -1,6 +1,6 @@
 # CrossInput device and product operating boundaries
 
-This repository-local contract preserves the device, architecture, privacy, evidence, and workflow-specific obligations formerly in AGENTS.md. [EG-AI-001](agent-execution-policy.md) owns generic execution; [recovery](agent-recovery.md) owns durable execution state. Accepted ADRs and [architecture](../architecture.md), [product](../product.md), [protocol](../../protocol/protocol.md), [testing](../testing.md), and [release provenance](../release-provenance.md) own their domain semantics. Reconcile conflicts before dependent work.
+This repository-local contract preserves the device, architecture, privacy, evidence, and workflow-specific obligations formerly in AGENTS.md. [Shared policy reference](../../AGENTS.md#shared-policy-reference) identifies the approved runtime-resolved EG-AI-001 execution and recovery contracts for governed maintainer work. Accepted ADRs and [architecture](../architecture.md), [product](../product.md), [protocol](../../protocol/protocol.md), [testing](../testing.md), and [release provenance](../release-provenance.md) own their domain semantics. Reconcile conflicts before dependent work.
 
 ## Product baseline
 
@@ -56,7 +56,7 @@ Preserve validated product behavior, device/protocol facts, safety invariants, a
 ## Workflow
 
 1. Read the relevant product, architecture, ADR, protocol, and testing docs before working.
-2. Create or identify a GitHub issue before implementation (labels required: `type/*`, `area/*`, `priority/*`). Maintain its single latest-state checkpoint under the recovery contract; independent device evidence retains its own record.
+2. Create or identify a GitHub issue before implementation (labels required: `type/*`, `area/*`, `priority/*`). The owner-authorized maintainer keeps the single latest-state work checkpoint under the [shared recovery reference](../../AGENTS.md#shared-policy-reference); independent target-specific device evidence retains its own record.
 3. Keep changes bounded to the issue's responsibility and accepted architecture. “Bounded” means one independently reviewable purpose, not preserving old files/classes or artificially minimizing the diff. Do not mix product/protocol/transport migrations into unrelated fixes.
 4. After code changes: build + lint + related tests.
 5. Record verification results in `docs/research/` or in issues/PRs.
@@ -96,11 +96,21 @@ Validation, and Dependency Review still run. The live ruleset requires only
 Full CodeQL analysis remains scheduled/manual and release-gated; the selective
 read-only PR Actions runtime adapter follows its own trusted-workflow scope.
 A docs-only change does not run full product/toolchain validation. The canonical
-seven Merge Gate components, including macOS 15 packaged compatibility and
+Merge Gate components, including macOS 15 packaged compatibility and
 Dependency submission PR validation, are owned by `.github/hardening-policy.json`
 and the existing CI graph. Any mixed, empty, unreadable, or unlisted changed-file
 set falls back to full validation. Changes under `protocol/**`, `.github/**`,
 `scripts/**`, source trees, or build configuration are never docs-only.
+
+## Current-candidate evidence and same-HEAD base advancement
+
+The authorized maintainer must verify the current exact candidate, current required native Merge Gate/component producer, applicable device/product and final-review evidence, live merge rules and resolved mergeability. A changed HEAD invalidates prior HEAD-specific proof; do not relabel old synthetic merge evidence as current HEAD or new composition evidence. Final-review freshness follows the verified shared policy and is not replaced by targeted advisory follow-up.
+
+For an unchanged HEAD after base advancement, record the PR number, exact HEAD, old/new bases, required-check SHA/event/producer provenance and outcome, current mergeability, inspected PR/base deltas, semantic-interaction judgment, applicable target rules, revalidation and disposition (`REUSE`, `REVALIDATE` or `BLOCKED_UNKNOWN`). Reuse only where the required checks/reviews still apply to the actual unchanged input, no material interaction or stronger native requirement exists, and mergeability is resolved. No automatic reuse/rebase/rerun from base movement alone. Ready-for-review runs applicable current validation afresh; the former cross-run Fast evidence resolver remains retired, and old job results are not reused inside CI. Distinct paths do not prove independence: consider Swift/Android dependencies, SDK/toolchain, workflows/hardening, generated fixtures, protocol, release/CodeQL/security evidence, ADR/device capabilities, routing, lifecycle and safety premises. Any unresolved required evidence or interaction blocks merge.
+
+CrossInput requires revalidation of the affected current HEAD or composition when base and candidate overlap source, configuration or generated files, even if those edits merge cleanly, or when distinct paths have material semantic interaction. Revalidate affected proof when manifest/lockfile/transitive dependencies, feature graph, SDK/compiler/toolchain, workflow/build configuration, generated code or fixtures, API/protocol/schema/migration or runtime-contract changes can affect it; when required proof is base-specific, stale or insufficient; when live latest-base rules, required-check-set changes or a merge queue require current validation; or on conflict or unresolved material interaction/mergeability. Do not assume independence to avoid this target-specific obligation. Follow shared policy for general review freshness and ordinary CI execution.
+
+Same-HEAD reuse must preserve, independently as applicable, macOS host, Android helper, protocol-fixture, pointer fail-local and physical Samsung/DeX proof. Never substitute automated CI for required real-device evidence or weaken the target’s device safety, protocol, architecture, security or release gates. Keep keystrokes, clipboard contents and raw input reports outside all public artifacts, logs and checkpoints; preserve only permitted evidence metadata and authorized private records.
 
 ## Documentation requirements
 
