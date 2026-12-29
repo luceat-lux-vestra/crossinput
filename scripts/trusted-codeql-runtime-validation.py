@@ -106,7 +106,7 @@ def require_supported_codeql_patch(entry: dict) -> None:
     action_line = re.compile(
         r"uses:\s*("
         r"github/codeql-action/(?:init|analyze|autobuild)"
-        r"|actions/setup-java"
+        r"|actions/setup-java|gradle/actions/wrapper-validation"
         r")@[0-9a-f]{40}(?:\s+#.*)?\Z"
     )
     runner_line = re.compile(
