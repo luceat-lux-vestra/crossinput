@@ -825,7 +825,7 @@ def main():
     case("Android PR dependency adapter action pin must match production",
          lambda root: edit(
              workflow(root, "ci.yml"),
-             "gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c",
+             "gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb",
              "gradle/actions/dependency-submission@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1),
          "ANDROID_DEPS_SUBMISSION")
     case("Merge Gate must expose Android dependency adapter result",
