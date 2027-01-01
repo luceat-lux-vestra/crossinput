@@ -138,7 +138,7 @@ def check(directory: Path, language: str, candidate_sha: str) -> dict:
         raise ValueError("SARIF category does not match scanned language")
     invocations = run.get("invocations", [])
     if not isinstance(invocations, list) or len(invocations) == 0 or any(
-        not isinstance(x, dict) or x.get("executionSuccessful") is False for x in invocations
+        not isinstance(x, dict) or x.get("executionSuccessful") is not True for x in invocations
     ):
         raise ValueError("CodeQL analysis reports an unsuccessful invocation")
     coverage = extraction_coverage(run, language)
@@ -311,9 +311,20 @@ def self_test() -> None:
         bad = fixture()
         bad["runs"][0]["results"][0]["rule"]["toolComponent"]["index"] = 5
         probe(bad, "outside verified CodeQL query pack")
+        for bad_value in (False, None, 0, 1, "false", "true"):
+            bad = fixture()
+            bad["runs"][0]["invocations"][0]["executionSuccessful"] = bad_value
+            probe(bad, "unsuccessful invocation")
         bad = fixture()
-        bad["runs"][0]["invocations"][0]["executionSuccessful"] = False
+        bad["runs"][0]["invocations"][0].pop("executionSuccessful")
         probe(bad, "unsuccessful invocation")
+        bad = fixture()
+        bad["runs"][0]["invocations"] = ["not-a-dict"]
+        probe(bad, "unsuccessful invocation")
+        for second in ({}, {"executionSuccessful": None}, {"executionSuccessful": False}):
+            bad = fixture()
+            bad["runs"][0]["invocations"].append(second)
+            probe(bad, "unsuccessful invocation")
         bad = fixture()
         bad["runs"][0]["invocations"][0]["toolExecutionNotifications"] = [
             bad["runs"][0]["invocations"][0]["toolExecutionNotifications"][1]
