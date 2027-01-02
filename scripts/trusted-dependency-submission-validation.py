@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -24,6 +24,8 @@ ACTION_PREFIXES = (
 )
 DEPENDENCY_GRAPH_CONFIGURATIONS = ".*(Compile|Runtime)Classpath"
 FIXTURE_PR_MERGE_REF = "refs/pull/7/merge"
+FIXTURE_README_PATH = "README.md"
+DEPENDENCY_FIXTURE_SOURCE = "scripts/lib/dependency_submission_fixtures.py"
 
 CONTROL_PATHS = {
     ".github/workflows/android-dependency-submission.yml",
@@ -35,6 +37,7 @@ CONTROL_PATHS = {
     "scripts/test-workflow-policy.py",
     "scripts/lib/repository_path.py",
     "scripts/lib/repository_path_fixtures.py",
+    DEPENDENCY_FIXTURE_SOURCE,
 }
 
 
@@ -289,49 +292,20 @@ def verify_graph(
     }
 
 
-@contextmanager
-def redirected_fixture_entry(entry, target):
-    """Restore a moved fixture even if creating its temporary link fails."""
-    is_directory = entry.is_dir()
-    entry.rename(target)
-    try:
-        entry.symlink_to(target, target_is_directory=is_directory)
-        yield
-    finally:
-        if entry.is_symlink():
-            entry.unlink()
-        target.rename(entry)
+def load_dependency_submission_fixtures():
+    """Load the adapter's exact local fixture module, never an ambient import."""
+    source = Path(__file__).resolve().parent.parent / DEPENDENCY_FIXTURE_SOURCE
+    spec = importlib.util.spec_from_file_location("dependency_submission_fixtures", source)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load dependency submission fixtures: {source}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.__file__ != str(source):
+        raise ImportError("Dependency submission fixtures did not load from this checkout")
+    return module
 
 
-def check_fixture_redirect_rollback():
-    """Validate entering the redirect guard fails safely for files and directories."""
-    import tempfile
-    from unittest.mock import patch
-
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        for name in ("file", "directory"):
-            entry = root / name
-            if name == "directory":
-                entry.mkdir()
-                probe = entry / "entry"
-            else:
-                probe = entry
-            probe.write_bytes(b"original fixture bytes")
-            target = root / (name + "-external")
-            failure = OSError("synthetic symlink creation failure")
-            try:
-                with patch.object(Path, "symlink_to", side_effect=failure):
-                    with redirected_fixture_entry(entry, target):
-                        raise AssertionError("fixture redirect unexpectedly succeeded")
-            except OSError as error:
-                require(error is failure, "fixture redirect changed the original error")
-            require(probe.read_bytes() == b"original fixture bytes",
-                    "fixture redirect did not restore original bytes")
-            require(not target.exists(), "fixture redirect left the entry moved")
-
-
-def check_dependency_root_fixtures(report, sha, root, result):
+def check_dependency_root_fixtures(report, sha, root, result, redirected_fixture_entry):
     """Exercise native root aliases and outside Gradle declaration rejection."""
     alias = root.parent / "selected-alias"
     alias.symlink_to(root, target_is_directory=True)
@@ -354,7 +328,10 @@ def check_dependency_root_fixtures(report, sha, root, result):
 def self_test() -> None:
     import tempfile
 
-    check_fixture_redirect_rollback()
+    fixtures = load_dependency_submission_fixtures()
+    fixtures.check_fixture_redirect_rollback(require)
+    fixtures.check_fixture_restore_failure(require)
+    fixtures.check_fixture_occupied_restore(require)
 
     sha = "a" * 40
     pull = {"head": {"sha": sha}, "changed_files": 1}
@@ -375,20 +352,24 @@ def self_test() -> None:
         "repository path fixtures must require dependency-submission validation",
     )
     require(
-        not classify(pull, [[{"filename": "README.md", "status": "modified"}]], sha),
+        classify(pull, [[{"filename": DEPENDENCY_FIXTURE_SOURCE, "status": "modified"}]], sha),
+        "dependency submission fixtures must require dependency-submission validation",
+    )
+    require(
+        not classify(pull, [[{"filename": FIXTURE_README_PATH, "status": "modified"}]], sha),
         "README-only changes must not require dependency-submission validation",
     )
 
     bad_cases = (
         ({"head": {"sha": sha}, "changed_files": 2},
-         [[{"filename": "README.md", "status": "modified"}]], sha),
+         [[{"filename": FIXTURE_README_PATH, "status": "modified"}]], sha),
         (pull, [[{"filename": "../bad", "status": "modified"}]], sha),
         (pull, [[{"filename": "new", "status": "renamed"}]], sha),
         (pull, [[{
             "filename": ".github/workflows/android-dependency-submission.yml",
             "status": "removed",
         }]], sha),
-        (pull, [[{"filename": "README.md", "status": "modified"}]], "b" * 40),
+        (pull, [[{"filename": FIXTURE_README_PATH, "status": "modified"}]], "b" * 40),
     )
     for bad_pull, pages, bad_sha in bad_cases:
         try:
@@ -495,7 +476,7 @@ def self_test() -> None:
         require(result["production_evidence"] is False,
                 "fixture graph must never be production evidence")
 
-        check_dependency_root_fixtures(report, sha, root, result)
+        check_dependency_root_fixtures(report, sha, root, result, fixtures.redirected_fixture_entry)
 
         graph["manifests"]["android"]["resolved"].update({
             coord: {"relationship": "direct"}
