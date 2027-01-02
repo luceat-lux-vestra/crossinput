@@ -875,7 +875,8 @@ def check_docs_only_fast_path(workflows, findings, root=None):
         classifier_path = os.path.join(root, "scripts", "classify_ci_scope.py")
         if os.path.isfile(classifier_path):
             try:
-                classifier_src = open(classifier_path, "r", encoding="utf-8").read()
+                with open(classifier_path, "r", encoding="utf-8") as handle:
+                    classifier_src = handle.read()
             except OSError as error:
                 findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
                              f"unreadable scope classifier: {error}")
