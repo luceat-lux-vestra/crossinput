@@ -481,6 +481,28 @@ def main():
              1),
          "CI_SCOPE_POLICY")
 
+    case("Swift Build cannot duplicate the test route",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      - name: Swift Build\n"
+             "        if: ${{ needs.scope.outputs.scope_valid == 'true' && needs.scope.outputs.pr_draft == 'true' }}",
+             "      - name: Swift Build",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("Swift Test cannot skip non-Draft qualification",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      - name: Swift Test\n"
+             "        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}",
+             "      - name: Swift Test\n        if: ${{ false }}",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("Swift Build cannot omit draft compilation",
+         lambda root: edit(workflow(root, "ci.yml"), "          swift build\n", "          true\n", 1),
+         "CI_SCOPE_POLICY")
+
     case("release packaging full qualification guard cannot disappear",
          lambda root: edit(
              workflow(root, "ci.yml"),

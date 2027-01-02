@@ -822,6 +822,26 @@ def check_docs_only_fast_path(workflows, findings, root=None):
 
     macos_job = jobs.get("macos-app")
     if isinstance(macos_job, dict):
+        # Exactly one debug build graph is needed: valid Draft PRs compile
+        # only; every other eligible route must build and execute the tests.
+        expected_debug_steps = {
+            "Swift Build": (
+                "${{ needs.scope.outputs.scope_valid == 'true' && needs.scope.outputs.pr_draft == 'true' }}",
+                "cd apps/macos\nswift build",
+            ),
+            "Swift Test": (
+                "${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}",
+                "cd apps/macos\nswift test",
+            ),
+        }
+        for step_name, (guard, command) in expected_debug_steps.items():
+            matching = [step for step in steps_of(macos_job)
+                        if isinstance(step, dict) and step.get("name") == step_name]
+            if (len(matching) != 1 or str(matching[0].get("if") or "").strip() != guard
+                    or str(matching[0].get("run") or "").strip() != command):
+                findings.add("CI_SCOPE_POLICY", "ci.yml:macos-app",
+                             f"debug qualification step {step_name!r} lost its exact guard or command")
+
         expected_full_guard = (
             "${{ needs.scope.outputs.scope_valid != 'true' || "
             "needs.scope.outputs.full_qualification == 'true' }}"
