@@ -17,9 +17,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 
-import workflow_yaml  # noqa: E402
-from repository_path import RepositoryEscapeError, RepositoryPathError, repository_path  # noqa: E402
+import workflow_yaml
+from repository_path import RepositoryEscapeError, RepositoryPathError, repository_path
 
+GITHUB_DIRECTORY = ".github"
+# SHA-256 of the exact bytes in reviewed v1 Git blob
+# 00f2397d37f525d56e73bf16a537f9b6df02af60; the pin protects workflow identity.
+JAVA_LTS_RESOLVER_SHA256 = "ba88f36f7787beea896b9122e10b55a3ec632f28c80201040450ffb940e25ba4"
 SHA_PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 LABEL_DEF = re.compile(r"\[\s*'([A-Za-z0-9/_-]+)'\s*,\s*'[0-9A-Fa-f]{6}'")
 FRONT_MATTER_LABELS = re.compile(r"^labels:\s*(.+)$", re.MULTILINE)
@@ -50,12 +54,12 @@ class Findings:
         self.items.append((code, where, message))
 
 def load_workflows(root):
-    directory = repository_path(root, ".github", "workflows")
+    directory = repository_path(root, GITHUB_DIRECTORY, "workflows")
     workflows = {}
     for name in sorted(os.listdir(directory)):
         if not name.endswith((".yml", ".yaml")):
             continue
-        path = repository_path(root, ".github", "workflows", name)
+        path = repository_path(root, GITHUB_DIRECTORY, "workflows", name)
         try:
             workflows[name] = workflow_yaml.load_file(path)
         except workflow_yaml.WorkflowYamlError as error:
@@ -66,11 +70,11 @@ def load_workflows(root):
 
 def check_workflow_lifecycle(root, findings):
     """Require explicit ownership and retirement for ephemeral default-branch workflows."""
-    directory = repository_path(root, ".github", "workflows")
+    directory = repository_path(root, GITHUB_DIRECTORY, "workflows")
     for name in sorted(os.listdir(directory)):
         if not EPHEMERAL_WORKFLOW.fullmatch(name):
             continue
-        path = repository_path(root, ".github", "workflows", name)
+        path = repository_path(root, GITHUB_DIRECTORY, "workflows", name)
         with open(path, "r", encoding="utf-8") as handle:
             header = handle.read().splitlines()[:20]
 
@@ -1126,7 +1130,7 @@ def check_runner_policy(root, workflows, policy, findings):
 
     # The central audit consumes the same tracked ownership registry.
     try:
-        with open(repository_path(root, ".github", "dependency-update-policy.json"), encoding="utf-8") as handle:
+        with open(repository_path(root, GITHUB_DIRECTORY, "dependency-update-policy.json"), encoding="utf-8") as handle:
             entries = json.load(handle)["entries"]
         owners = {entry["id"]: entry for entry in entries}
         linux_owner = owners["github-hosted-linux-arm64"]
@@ -1231,7 +1235,7 @@ def check_runner_policy(root, workflows, policy, findings):
         findings.add("RUNNER_POLICY", ".github/dependency-update-policy.json",
                      f"cannot validate runner ownership: {error}")
 
-    config_path = repository_path(root, ".github", "actionlint.yaml")
+    config_path = repository_path(root, GITHUB_DIRECTORY, "actionlint.yaml")
     try:
         actionlint = workflow_yaml.load_file(config_path)
     except (OSError, workflow_yaml.WorkflowYamlError) as error:
@@ -1262,11 +1266,11 @@ def check_java_lts_resolver(root, findings):
     try:
         with open(repository_path(root, path), "rb") as handle:
             raw = handle.read()
-        blob = hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
+        digest = hashlib.sha256(raw).hexdigest()
     except OSError as error:
         findings.add("JAVA_LIFECYCLE", path, f"cannot read canonical resolver: {error}")
         return
-    if blob != "00f2397d37f525d56e73bf16a537f9b6df02af60":
+    if digest != JAVA_LTS_RESOLVER_SHA256:
         findings.add("JAVA_LIFECYCLE", path, "canonical Java LTS resolver drift")
 
 
@@ -1289,7 +1293,7 @@ def managed_labels(root):
     """Labels the labeler workflows create/maintain, i.e. guaranteed to exist."""
     names = set()
     for filename in ("issue-labeler.yml", "pr-labeler.yml"):
-        path = repository_path(root, ".github", "workflows", filename)
+        path = repository_path(root, GITHUB_DIRECTORY, "workflows", filename)
         if not os.path.exists(path):
             continue
         with open(path, "r", encoding="utf-8") as handle:
@@ -1304,7 +1308,7 @@ def check_labels(root, findings):
                      "no managed label definitions found; label drift cannot be checked")
         return
 
-    labeler_path = repository_path(root, ".github", "labeler.yml")
+    labeler_path = repository_path(root, GITHUB_DIRECTORY, "labeler.yml")
     if os.path.exists(labeler_path):
         for key, value in workflow_yaml.load_file(labeler_path).items():
             if not isinstance(value, list):
@@ -1313,10 +1317,10 @@ def check_labels(root, findings):
                 findings.add("LABEL_UNMANAGED", ".github/labeler.yml",
                              f"path rule applies label {key!r} that no workflow guarantees exists")
 
-    template_dir = repository_path(root, ".github", "ISSUE_TEMPLATE")
+    template_dir = repository_path(root, GITHUB_DIRECTORY, "ISSUE_TEMPLATE")
     if os.path.isdir(template_dir):
         for name in sorted(os.listdir(template_dir)):
-            path = repository_path(root, ".github", "ISSUE_TEMPLATE", name)
+            path = repository_path(root, GITHUB_DIRECTORY, "ISSUE_TEMPLATE", name)
             if not os.path.isfile(path):
                 continue
             with open(path, "r", encoding="utf-8") as handle:
@@ -1331,7 +1335,7 @@ def check_labels(root, findings):
                                      f"issue form applies label {label!r} that no workflow "
                                      f"guarantees exists")
 
-    dependabot_path = repository_path(root, ".github", "dependabot.yml")
+    dependabot_path = repository_path(root, GITHUB_DIRECTORY, "dependabot.yml")
     if os.path.exists(dependabot_path):
         for update in workflow_yaml.load_file(dependabot_path).get("updates") or []:
             for label in update.get("labels") or []:
@@ -1374,7 +1378,7 @@ def check_issue_labeler_safety(root, workflows, findings):
         findings.add("LABEL_BACKFILL_ENV", "issue-labeler.yml:classify",
                      "BACKFILL must derive from workflow_dispatch backfill input")
 
-    path = repository_path(root, ".github", "workflows", "issue-labeler.yml")
+    path = repository_path(root, GITHUB_DIRECTORY, "workflows", "issue-labeler.yml")
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
 
@@ -1416,10 +1420,9 @@ def check_codeql_authority(root, workflows, policy, findings):
             if not isinstance(step, dict):
                 continue
             uses = str(step.get("uses") or "")
-            if uses.startswith("github/codeql-action/init@"):
-                if "tools" in (step.get("with") or {}):
-                    findings.add("CODEQL_TOOLS_OVERRIDE", f"codeql.yml:{job_id}",
-                                 "pinned CodeQL bundle must not be replaced by custom tools")
+            if uses.startswith("github/codeql-action/init@") and "tools" in (step.get("with") or {}):
+                findings.add("CODEQL_TOOLS_OVERRIDE", f"codeql.yml:{job_id}",
+                             "pinned CodeQL bundle must not be replaced by custom tools")
 
     if set(jobs) != {"scan-guard", "java-lts", "analyze"}:
         findings.add("CODEQL_SCOPE_RETIRED", where,
@@ -1706,7 +1709,7 @@ def check_release_provenance(root, workflows, policy, findings):
             findings.add("RELEASE_ATTESTATION_PERMISSION", filename,
                          f"release job must grant job-local {scope}: write")
 
-    path = repository_path(root, ".github", "workflows", filename)
+    path = repository_path(root, GITHUB_DIRECTORY, "workflows", filename)
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
 
@@ -1834,7 +1837,7 @@ def main():
 
 
 def audit(root):
-    policy_path = repository_path(root, ".github", "hardening-policy.json")
+    policy_path = repository_path(root, GITHUB_DIRECTORY, "hardening-policy.json")
     try:
         with open(policy_path, "r", encoding="utf-8") as handle:
             policy = json.load(handle)

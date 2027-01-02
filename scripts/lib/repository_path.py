@@ -4,10 +4,10 @@ Explicit evidence/output paths are not repository-relative and do not use this
 helper. This is a static inspection boundary, not an atomic defense against
 concurrent replacement of files or directories after resolution.
 """
-from collections import deque
-from pathlib import Path
 import os
 import stat
+from collections import deque
+from pathlib import Path
 
 
 class RepositoryPathError(RuntimeError):
@@ -62,6 +62,45 @@ def verify_native_resolution(original, resolved, links, relative):
         raise RepositoryPathError(f"{relative}: native repository path differs from resolution")
 
 
+def contained_parent(current, canonical_root, relative):
+    """Permit a native parent component only within the selected checkout."""
+    if current == canonical_root:
+        raise RepositoryEscapeError(f"{relative}: path resolves outside selected root")
+    return current.parent
+
+
+def contained_component(candidate, canonical_root, relative):
+    """Resolve a non-link component without leaving the canonical root."""
+    current = candidate.resolve()
+    if not current.is_relative_to(canonical_root):
+        raise RepositoryEscapeError(f"{relative}: path resolves outside selected root")
+    return current
+
+
+def walk_repository_path(root_alias, canonical_root, relative):
+    """Expand the static link chain, recording targets for native validation."""
+    current = canonical_root
+    pending = deque(relative.parts)
+    links = []
+    while pending:
+        part = pending.popleft()
+        if part == "..":
+            current = contained_parent(current, canonical_root, relative)
+            continue
+        candidate = current / part
+        if candidate.is_symlink():
+            links.append(candidate)
+            if len(links) > 40:
+                raise RepositoryPathError(f"{relative}: excessive repository symlinks")
+            target = candidate.readlink()
+            pending.extendleft(reversed(link_parts(target, root_alias, canonical_root, relative)))
+            if target.is_absolute():
+                current = canonical_root
+            continue
+        current = contained_component(candidate, canonical_root, relative)
+    return current, links
+
+
 def repository_path(root, *parts):
     """Resolve each component before reading; no external symlink traversal."""
     relative = Path(*parts)
@@ -69,29 +108,7 @@ def repository_path(root, *parts):
         raise RepositoryPathError(f"{relative}: unsafe repository-relative path")
     try:
         root_alias, canonical_root = selected_directory(root)
-        current = canonical_root
-        pending = deque(relative.parts)
-        links = []
-        while pending:
-            part = pending.popleft()
-            if part == "..":
-                if current == canonical_root:
-                    raise RepositoryEscapeError(f"{relative}: path resolves outside selected root")
-                current = current.parent
-                continue
-            candidate = current / part
-            if candidate.is_symlink():
-                links.append(candidate)
-                if len(links) > 40:
-                    raise RepositoryPathError(f"{relative}: excessive repository symlinks")
-                target = candidate.readlink()
-                pending.extendleft(reversed(link_parts(target, root_alias, canonical_root, relative)))
-                if target.is_absolute():
-                    current = canonical_root
-                continue
-            current = candidate.resolve()
-            if not current.is_relative_to(canonical_root):
-                raise RepositoryEscapeError(f"{relative}: path resolves outside selected root")
+        current, links = walk_repository_path(root_alias, canonical_root, relative)
         verify_native_resolution(root_alias / relative, current, links, relative)
     except RepositoryPathError:
         raise

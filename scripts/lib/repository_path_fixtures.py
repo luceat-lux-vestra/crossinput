@@ -1,0 +1,264 @@
+"""Static selected-root regression fixtures for the workflow-policy self-test."""
+
+import os
+import shutil
+import tempfile
+
+GITHUB_DIRECTORY = ".github"
+
+
+def workflow(root, name):
+    return os.path.join(root, GITHUB_DIRECTORY, "workflows", name)
+
+
+def redirect_repository_entry(root, relative):
+    """Move an unchanged file or directory into a sibling with the same prefix."""
+    path = os.path.join(root, relative)
+    directory = os.path.isdir(path)
+    outside = root + "-external"
+    os.rename(path, outside)
+    os.symlink(outside, path, target_is_directory=directory)
+
+
+def redirect_workflow_ancestor_back_inside(root):
+    """All workflow files still resolve inside, but their directory escapes."""
+    directory = os.path.join(root, GITHUB_DIRECTORY, "workflows")
+    contained = os.path.join(root, "contained-workflows")
+    outside = root + "-external"
+    os.rename(directory, contained)
+    os.makedirs(outside)
+    for name in os.listdir(contained):
+        os.symlink(os.path.join(contained, name), os.path.join(outside, name))
+    os.symlink(outside, directory, target_is_directory=True)
+
+
+def redirect_workflow_link_chain(root):
+    """The first symlink target is external; a second link returns inside."""
+    source = workflow(root, "ci.yml")
+    contained = os.path.join(root, "contained-ci.yml")
+    outside = root + "-external"
+    os.rename(source, contained)
+    os.symlink(contained, outside)
+    os.symlink(outside, source)
+
+
+def internal_repository_link(root, *, relative=False):
+    source = workflow(root, "ci.yml")
+    target = os.path.join(root, "contained-ci.yml")
+    os.rename(source, target)
+    link = os.path.relpath(target, os.path.dirname(source)) if relative else target
+    os.symlink(link, source)
+
+
+def internal_workflow_target(root, shape):
+    """Test the actual kernel semantics of an apparently contained link."""
+    source = workflow(root, "ci.yml")
+    contained = os.path.join(root, "contained-ci.yml")
+    os.rename(source, contained)
+    if shape in ("missing-parent", "regular-parent", "directory-parent"):
+        intermediate = os.path.join(root, "intermediate")
+        if shape == "regular-parent":
+            with open(intermediate, "w", encoding="utf-8") as handle:
+                handle.write("not a directory")
+        elif shape == "directory-parent":
+            os.mkdir(intermediate)
+        target = os.path.join(intermediate, "..", "contained-ci.yml")
+    else:
+        target = contained + shape
+    os.symlink(target, source)
+    try:
+        os.stat(source)
+    except (FileNotFoundError, NotADirectoryError):
+        if shape == "directory-parent":
+            raise AssertionError("valid directory/.. fixture failed native lookup")
+    else:
+        if shape != "directory-parent":
+            raise AssertionError("invalid link fixture unexpectedly has a native target")
+
+
+def internal_repository_directory(root, suffix):
+    source = os.path.join(root, GITHUB_DIRECTORY)
+    target = os.path.join(root, "contained-github")
+    os.rename(source, target)
+    # Optional entries may genuinely be missing beneath a valid internal alias.
+    os.unlink(os.path.join(target, "labeler.yml"))
+    os.symlink(target + suffix, source, target_is_directory=True)
+    if not os.path.isdir(source):
+        raise AssertionError("valid internal directory link fixture failed native lookup")
+
+
+def redirect_scope_classifier(root, *, directory):
+    """Keep classifier bytes valid, but place them in a sibling path."""
+    scripts = os.path.join(root, "scripts")
+    outside = root + "-external"
+    if directory:
+        os.rename(scripts, outside)
+        os.symlink(outside, scripts, target_is_directory=True)
+    else:
+        os.makedirs(outside)
+        classifier = os.path.join(scripts, "classify_ci_scope.py")
+        target = os.path.join(outside, "classify_ci_scope.py")
+        os.rename(classifier, target)
+        os.symlink(target, classifier)
+
+
+def redirect_classifier_native_path(root, shape, *, ancestor=False):
+    """Keep normalized bytes inside root while exercising native link lookup."""
+    source = os.path.join(root, "scripts")
+    if not ancestor:
+        source = os.path.join(source, "classify_ci_scope.py")
+    contained = os.path.join(root, "contained-classifier")
+    os.rename(source, contained)
+    if shape in ("missing-parent", "regular-parent", "directory-parent"):
+        intermediate = os.path.join(root, "intermediate")
+        if shape == "regular-parent":
+            with open(intermediate, "w", encoding="utf-8") as handle:
+                handle.write("not a directory")
+        elif shape == "directory-parent":
+            os.mkdir(intermediate)
+        target = os.path.join(intermediate, "..", "contained-classifier")
+    else:
+        target = contained + shape
+    os.symlink(target, source, target_is_directory=ancestor)
+    try:
+        os.stat(source)
+    except (FileNotFoundError, NotADirectoryError):
+        if shape == "directory-parent":
+            raise AssertionError("valid directory/.. fixture failed native lookup")
+    else:
+        if shape != "directory-parent":
+            raise AssertionError("invalid classifier link has a native target")
+
+
+def selected_root_aliases(repo_root, run_checker, failures):
+    """The selected root, not the invocation path, defines confinement."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "repo")
+        os.makedirs(root)
+        shutil.copytree(os.path.join(repo_root, GITHUB_DIRECTORY), os.path.join(root, GITHUB_DIRECTORY))
+        os.makedirs(os.path.join(root, "scripts"))
+        shutil.copy2(os.path.join(repo_root, "scripts", "classify_ci_scope.py"),
+                     os.path.join(root, "scripts", "classify_ci_scope.py"))
+        alias = os.path.join(tmp, "selected-alias")
+        os.symlink(root, alias, target_is_directory=True)
+        for label, path in (("absolute", root), ("relative", os.path.relpath(root)),
+                            ("selected root symlink", alias)):
+            status, output = run_checker(path)
+            name = f"scope classifier accepts {label} root"
+            if status != 0:
+                failures.append(f"{name}: expected exit 0, got {status}\n{output}")
+            else:
+                print(f"  ok  {name}")
+
+
+def selected_root_native_parent(repo_root, run_checker, failures):
+    """An explicit root must resolve as the OS sees it, not a lexical decoy."""
+    with tempfile.TemporaryDirectory() as tmp:
+        decoy = os.path.join(tmp, "repo")
+        child = os.path.join(tmp, "redirect", "child")
+        native = os.path.join(tmp, "redirect", "repo")
+        os.makedirs(child)
+        for root in (decoy, native):
+            os.makedirs(root)
+            shutil.copytree(os.path.join(repo_root, GITHUB_DIRECTORY), os.path.join(root, GITHUB_DIRECTORY))
+            os.mkdir(os.path.join(root, "scripts"))
+            shutil.copy2(os.path.join(repo_root, "scripts", "classify_ci_scope.py"),
+                         os.path.join(root, "scripts", "classify_ci_scope.py"))
+        alias = os.path.join(tmp, "alias")
+        os.symlink(child, alias, target_is_directory=True)
+        selected = os.path.join(alias, "..", "repo")
+        if not os.path.samefile(selected, native):
+            raise AssertionError("native root fixture did not select the intended directory")
+
+        def check(name, path, expected, needle=""):
+            status, output = run_checker(path)
+            if status != expected or needle not in output:
+                failures.append(f"{name}: expected {expected} ({needle}), got {status}\n{output}")
+            else:
+                print(f"  ok  {name}")
+
+        original_policy = os.path.join(repo_root, GITHUB_DIRECTORY, "hardening-policy.json")
+        native_policy = os.path.join(native, GITHUB_DIRECTORY, "hardening-policy.json")
+        decoy_policy = os.path.join(decoy, GITHUB_DIRECTORY, "hardening-policy.json")
+        with open(native_policy, "w", encoding="utf-8") as handle:
+            handle.write("not valid JSON")
+        check("repository reader rejects invalid native root despite valid lexical decoy",
+              selected, 2, "AUDIT ABORTED:")
+        shutil.copy2(original_policy, native_policy)
+        with open(decoy_policy, "w", encoding="utf-8") as handle:
+            handle.write("not valid JSON")
+        check("repository reader accepts valid native root despite invalid lexical decoy", selected, 0)
+        shutil.copy2(original_policy, decoy_policy)
+
+        for kind in ("missing", "regular"):
+            invalid_parent = os.path.join(tmp, kind)
+            if kind == "regular":
+                with open(invalid_parent, "w", encoding="utf-8") as handle:
+                    handle.write("not a directory")
+            selected = os.path.join(invalid_parent, "..", "repo")
+            check(f"repository reader rejects {kind} intermediate in selected root",
+                  selected, 1, "ROOT_BOUNDARY:")
+
+
+def run_repository_path_fixtures(repo_root, run_checker, case, positive_case, failures):
+    """Retain classifier, workflow reader, and native root qualification controls."""
+    scope_escape = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scope classifier resolves outside selected root"
+    case("scope classifier cannot be a symlink outside selected root",
+         lambda root: redirect_scope_classifier(root, directory=False), scope_escape)
+    case("scope classifier ancestor cannot be a symlink outside selected root",
+         lambda root: redirect_scope_classifier(root, directory=True), scope_escape)
+    selected_root_aliases(repo_root, run_checker, failures)
+    scope_native = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: unreadable scope classifier"
+    for shape in ("missing-parent", "regular-parent", "/", "/."):
+        case(f"scope classifier rejects invalid native link target {shape}",
+             lambda root, target_shape=shape: redirect_classifier_native_path(root, target_shape),
+             scope_native)
+    for shape in ("missing-parent", "regular-parent"):
+        case(f"scope classifier rejects invalid native ancestor target {shape}",
+             lambda root, target_shape=shape: redirect_classifier_native_path(
+                 root, target_shape, ancestor=True), scope_native)
+    positive_case("scope classifier accepts valid directory/.. internal link",
+                  lambda root: redirect_classifier_native_path(root, "directory-parent"))
+    positive_case("scope classifier accepts valid directory/.. ancestor link",
+                  lambda root: redirect_classifier_native_path(root, "directory-parent", ancestor=True))
+    positive_case("scope classifier accepts fixture without scripts directory",
+                  lambda root: shutil.rmtree(os.path.join(root, "scripts")))
+    case("scope classifier cannot be absent from existing scripts directory",
+         lambda root: os.unlink(os.path.join(root, "scripts", "classify_ci_scope.py")),
+         "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scripts/classify_ci_scope.py is missing")
+    selected_root_native_parent(repo_root, run_checker, failures)
+    for relative in (
+        ".github",
+        ".github/workflows",
+        ".github/workflows/ci.yml",
+        ".github/hardening-policy.json",
+        ".github/dependency-update-policy.json",
+        ".github/actionlint.yaml",
+        ".github/workflows/java-lts.yml",
+        ".github/workflows/issue-labeler.yml",
+        ".github/workflows/pr-labeler.yml",
+        ".github/workflows/release.yml",
+        ".github/labeler.yml",
+        ".github/ISSUE_TEMPLATE",
+        ".github/ISSUE_TEMPLATE/bug.yml",
+        ".github/dependabot.yml",
+    ):
+        case(f"repository reader rejects external {relative}",
+             lambda root, path=relative: redirect_repository_entry(root, path),
+             "ROOT_BOUNDARY:")
+    case("repository reader rejects external ancestor returning inside",
+         redirect_workflow_ancestor_back_inside, "ROOT_BOUNDARY:")
+    case("repository reader rejects external symlink chain returning inside",
+         redirect_workflow_link_chain, "ROOT_BOUNDARY:")
+    positive_case("repository reader accepts contained workflow symlink", internal_repository_link)
+    positive_case("repository reader accepts contained relative workflow symlink",
+                  lambda root: internal_repository_link(root, relative=True))
+    for shape in ("missing-parent", "regular-parent", "/", "/."):
+        case(f"repository reader rejects invalid internal symlink target {shape}",
+             lambda root, target_shape=shape: internal_workflow_target(root, target_shape),
+             "ROOT_BOUNDARY:")
+    positive_case("repository reader accepts valid directory/.. internal target",
+                  lambda root: internal_workflow_target(root, "directory-parent"))
+    for suffix in ("/", "/."):
+        positive_case(f"repository reader accepts directory alias {suffix} with optional missing file",
+                      lambda root, ending=suffix: internal_repository_directory(root, ending))
