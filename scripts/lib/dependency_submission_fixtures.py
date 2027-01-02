@@ -3,6 +3,7 @@
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import patch
 
 FIXTURE_ORIGINAL_BYTES = b"original fixture bytes"
@@ -82,15 +83,13 @@ def check_fixture_restore_failure(require):
             entry.write_bytes(FIXTURE_ORIGINAL_BYTES)
             failure = failure_type("synthetic fixture failure")
             restore_error = OSError("synthetic restore failure")
-            try:
-                with (fixture_restore_fault(entry, target, restore_error),
-                      redirected_fixture_entry(entry, target)):
-                    raise failure
-            except (RuntimeError, KeyboardInterrupt, SystemExit, GeneratorExit) as error:
-                require(error is failure, "fixture cleanup replaced the original error")
-                require(error.__cause__ is restore_error, "fixture cleanup lost the restore error")
-            else:
-                raise AssertionError("fixture cleanup failure was not reported")
+            with (TestCase().assertRaises(failure_type) as captured,
+                  fixture_restore_fault(entry, target, restore_error),
+                  redirected_fixture_entry(entry, target)):
+                raise failure
+            require(captured.exception is failure, "fixture cleanup replaced the original error")
+            require(captured.exception.__cause__ is restore_error,
+                    "fixture cleanup lost the restore error")
             require(target.read_bytes() == FIXTURE_ORIGINAL_BYTES,
                     "failed fixture cleanup discarded the moved entry")
             require(not entry.exists(), "failed fixture cleanup unexpectedly restored the entry")
@@ -107,15 +106,13 @@ def check_fixture_cleanup_propagation(require):
             entry.write_bytes(FIXTURE_ORIGINAL_BYTES)
             failure = RuntimeError("synthetic fixture failure")
             cleanup_error = failure_type("synthetic cleanup interruption or defect")
-            try:
-                with (fixture_restore_fault(entry, target, cleanup_error),
-                      redirected_fixture_entry(entry, target)):
-                    raise failure
-            except (KeyboardInterrupt, SystemExit, ValueError) as error:
-                require(error is cleanup_error, "unexpected cleanup failure was replaced")
-                require(error.__context__ is failure, "cleanup failure lost the original context")
-            else:
-                raise AssertionError("unexpected cleanup failure was not reported")
+            with (TestCase().assertRaises(failure_type) as captured,
+                  fixture_restore_fault(entry, target, cleanup_error),
+                  redirected_fixture_entry(entry, target)):
+                raise failure
+            require(captured.exception is cleanup_error, "unexpected cleanup failure was replaced")
+            require(captured.exception.__context__ is failure,
+                    "cleanup failure lost the original context")
             require(target.read_bytes() == FIXTURE_ORIGINAL_BYTES,
                     "unexpected cleanup failure discarded the moved entry")
 
