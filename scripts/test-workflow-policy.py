@@ -137,6 +137,34 @@ def redirect_scope_classifier(root, *, directory):
         os.symlink(target, classifier)
 
 
+def redirect_classifier_native_path(root, shape, *, ancestor=False):
+    """Keep normalized bytes inside root while exercising native link lookup."""
+    source = os.path.join(root, "scripts")
+    if not ancestor:
+        source = os.path.join(source, "classify_ci_scope.py")
+    contained = os.path.join(root, "contained-classifier")
+    os.rename(source, contained)
+    if shape in ("missing-parent", "regular-parent", "directory-parent"):
+        intermediate = os.path.join(root, "intermediate")
+        if shape == "regular-parent":
+            with open(intermediate, "w", encoding="utf-8") as handle:
+                handle.write("not a directory")
+        elif shape == "directory-parent":
+            os.mkdir(intermediate)
+        target = os.path.join(intermediate, "..", "contained-classifier")
+    else:
+        target = contained + shape
+    os.symlink(target, source, target_is_directory=ancestor)
+    try:
+        os.stat(source)
+    except (FileNotFoundError, NotADirectoryError):
+        if shape == "directory-parent":
+            raise AssertionError("valid directory/.. fixture failed native lookup")
+    else:
+        if shape != "directory-parent":
+            raise AssertionError("invalid classifier link has a native target")
+
+
 def selected_root_aliases():
     """The selected root, not the invocation path, defines confinement."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -523,6 +551,24 @@ def main():
     case("scope classifier ancestor cannot be a symlink outside selected root",
          lambda root: redirect_scope_classifier(root, directory=True), scope_escape)
     selected_root_aliases()
+    scope_native = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: unreadable scope classifier"
+    for shape in ("missing-parent", "regular-parent", "/", "/."):
+        case(f"scope classifier rejects invalid native link target {shape}",
+             lambda root, target_shape=shape: redirect_classifier_native_path(root, target_shape),
+             scope_native)
+    for shape in ("missing-parent", "regular-parent"):
+        case(f"scope classifier rejects invalid native ancestor target {shape}",
+             lambda root, target_shape=shape: redirect_classifier_native_path(
+                 root, target_shape, ancestor=True), scope_native)
+    positive_case("scope classifier accepts valid directory/.. internal link",
+                  lambda root: redirect_classifier_native_path(root, "directory-parent"))
+    positive_case("scope classifier accepts valid directory/.. ancestor link",
+                  lambda root: redirect_classifier_native_path(root, "directory-parent", ancestor=True))
+    positive_case("scope classifier accepts fixture without scripts directory",
+                  lambda root: shutil.rmtree(os.path.join(root, "scripts")))
+    case("scope classifier cannot be absent from existing scripts directory",
+         lambda root: os.unlink(os.path.join(root, "scripts", "classify_ci_scope.py")),
+         "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scripts/classify_ci_scope.py is missing")
 
     case("Swift Build cannot duplicate the test route",
          lambda root: edit(

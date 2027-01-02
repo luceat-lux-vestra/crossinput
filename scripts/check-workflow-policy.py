@@ -920,6 +920,11 @@ def check_scope_classifier_source(root, findings):
             findings.add("CI_SCOPE_POLICY", where, "scripts/classify_ci_scope.py is missing")
         return
     try:
+        # Non-strict realpath can collapse invalid components or a trailing
+        # separator. Require the native spelling to identify the same file.
+        if not os.path.samefile(os.path.join(root, where), classifier_path):
+            findings.add("CI_SCOPE_POLICY", where, "scope classifier native path differs from canonical source")
+            return
         with open(classifier_path, "r", encoding="utf-8") as handle:
             classifier_src = handle.read()
     except OSError as error:
