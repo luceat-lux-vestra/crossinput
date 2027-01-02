@@ -122,6 +122,42 @@ def case(name, mutate, expect_code):
             print(f"  ok  {name} -> {expect_code}")
 
 
+def redirect_scope_classifier(root, *, directory):
+    """Keep classifier bytes valid, but place them in a sibling path."""
+    scripts = os.path.join(root, "scripts")
+    outside = root + "-external"
+    if directory:
+        os.rename(scripts, outside)
+        os.symlink(outside, scripts, target_is_directory=True)
+    else:
+        os.makedirs(outside)
+        classifier = os.path.join(scripts, "classify_ci_scope.py")
+        target = os.path.join(outside, "classify_ci_scope.py")
+        os.rename(classifier, target)
+        os.symlink(target, classifier)
+
+
+def selected_root_aliases():
+    """The selected root, not the invocation path, defines confinement."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "repo")
+        os.makedirs(root)
+        shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(root, ".github"))
+        os.makedirs(os.path.join(root, "scripts"))
+        shutil.copy2(os.path.join(ROOT, "scripts", "classify_ci_scope.py"),
+                     os.path.join(root, "scripts", "classify_ci_scope.py"))
+        alias = os.path.join(tmp, "selected-alias")
+        os.symlink(root, alias, target_is_directory=True)
+        for label, path in (("absolute", root), ("relative", os.path.relpath(root)),
+                            ("selected root symlink", alias)):
+            status, output = run_checker(path)
+            name = f"scope classifier accepts {label} root"
+            if status != 0:
+                FAILURES.append(f"{name}: expected exit 0, got {status}\n{output}")
+            else:
+                print(f"  ok  {name}")
+
+
 def baseline():
     status, output = run_checker(ROOT)
     if status != 0:
@@ -480,6 +516,13 @@ def main():
              'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md", ".github/workflows/ci.yml"})',
              1),
          "CI_SCOPE_POLICY")
+
+    scope_escape = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scope classifier resolves outside selected root"
+    case("scope classifier cannot be a symlink outside selected root",
+         lambda root: redirect_scope_classifier(root, directory=False), scope_escape)
+    case("scope classifier ancestor cannot be a symlink outside selected root",
+         lambda root: redirect_scope_classifier(root, directory=True), scope_escape)
+    selected_root_aliases()
 
     case("Swift Build cannot duplicate the test route",
          lambda root: edit(

@@ -872,23 +872,39 @@ def check_docs_only_fast_path(workflows, findings, root=None):
                 )
 
     if root is not None:
-        classifier_path = os.path.join(root, "scripts", "classify_ci_scope.py")
-        if os.path.isfile(classifier_path):
-            try:
-                with open(classifier_path, "r", encoding="utf-8") as handle:
-                    classifier_src = handle.read()
-            except OSError as error:
-                findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
-                             f"unreadable scope classifier: {error}")
-            else:
-                expected_doc_line = 'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md"})'
-                expected_doc_re = 'DOC_MD_RE = re.compile(r"^docs/.*\\.md\\Z")'
-                if expected_doc_line not in classifier_src or expected_doc_re not in classifier_src:
-                    findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
-                                 "docs-only allowlist drifted from policy")
-        elif os.path.isdir(os.path.join(root, "scripts")):
-            findings.add("CI_SCOPE_POLICY", "scripts/classify_ci_scope.py",
-                         "scripts/classify_ci_scope.py is missing")
+        check_scope_classifier_source(root, findings)
+
+
+def confined_to_root(root, path):
+    """Both paths are canonical, so sibling prefixes cannot match."""
+    try:
+        return os.path.commonpath((root, path)) == root
+    except ValueError:
+        return False
+
+
+def check_scope_classifier_source(root, findings):
+    canonical_root = os.path.realpath(root)
+    scripts_dir = os.path.realpath(os.path.join(canonical_root, "scripts"))
+    classifier_path = os.path.realpath(os.path.join(scripts_dir, "classify_ci_scope.py"))
+    where = "scripts/classify_ci_scope.py"
+    if not all(confined_to_root(canonical_root, path) for path in (scripts_dir, classifier_path)):
+        findings.add("CI_SCOPE_POLICY", where, "scope classifier resolves outside selected root")
+        return
+    if not os.path.isfile(classifier_path):
+        if os.path.isdir(scripts_dir):
+            findings.add("CI_SCOPE_POLICY", where, "scripts/classify_ci_scope.py is missing")
+        return
+    try:
+        with open(classifier_path, "r", encoding="utf-8") as handle:
+            classifier_src = handle.read()
+    except OSError as error:
+        findings.add("CI_SCOPE_POLICY", where, f"unreadable scope classifier: {error}")
+        return
+    expected_doc_line = 'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md"})'
+    expected_doc_re = 'DOC_MD_RE = re.compile(r"^docs/.*\\.md\\Z")'
+    if expected_doc_line not in classifier_src or expected_doc_re not in classifier_src:
+        findings.add("CI_SCOPE_POLICY", where, "docs-only allowlist drifted from policy")
 
 
 def check_staged_gates(workflows, policy, findings):
