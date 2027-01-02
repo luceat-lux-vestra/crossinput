@@ -10,6 +10,7 @@ fail is not a gate, so the unmutated tree must also pass. Run:
 Exit 0 = all fixtures pass.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -21,11 +22,19 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CHECKER = os.path.join(HERE, "check-workflow-policy.py")
-
-sys.path.insert(0, os.path.join(HERE, "lib"))
-from repository_path_fixtures import run_repository_path_fixtures
+REPOSITORY_PATH_FIXTURES = os.path.join(HERE, "lib", "repository_path_fixtures.py")
 
 FAILURES = []
+
+
+def load_repository_path_fixtures():
+    """Load this checkout's exact fixture source, not an ambient package."""
+    spec = importlib.util.spec_from_file_location("repository_path_fixtures", REPOSITORY_PATH_FIXTURES)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load repository path fixtures: {REPOSITORY_PATH_FIXTURES}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_checker(root):
@@ -499,7 +508,10 @@ def main():
              1),
          "CI_SCOPE_POLICY")
 
-    run_repository_path_fixtures(ROOT, run_checker, case, positive_case, FAILURES)
+    fixtures = load_repository_path_fixtures()
+    fixtures = fixtures.check_repository_path_fixture_loader(
+        load_repository_path_fixtures, REPOSITORY_PATH_FIXTURES)
+    fixtures.run_repository_path_fixtures(ROOT, run_checker, case, positive_case, FAILURES)
 
     case("Swift Build cannot duplicate the test route",
          lambda root: edit(

@@ -6,6 +6,7 @@ import argparse
 import json
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
@@ -22,6 +23,7 @@ ACTION_PREFIXES = (
     "gradle/actions/dependency-submission",
 )
 DEPENDENCY_GRAPH_CONFIGURATIONS = ".*(Compile|Runtime)Classpath"
+FIXTURE_PR_MERGE_REF = "refs/pull/7/merge"
 
 CONTROL_PATHS = {
     ".github/workflows/android-dependency-submission.yml",
@@ -287,45 +289,82 @@ def verify_graph(
     }
 
 
+@contextmanager
+def redirected_fixture_entry(entry, target):
+    """Restore a moved fixture even if creating its temporary link fails."""
+    is_directory = entry.is_dir()
+    entry.rename(target)
+    try:
+        entry.symlink_to(target, target_is_directory=is_directory)
+        yield
+    finally:
+        if entry.is_symlink():
+            entry.unlink()
+        target.rename(entry)
+
+
+def check_fixture_redirect_rollback():
+    """Validate entering the redirect guard fails safely for files and directories."""
+    import tempfile
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name in ("file", "directory"):
+            entry = root / name
+            if name == "directory":
+                entry.mkdir()
+                probe = entry / "entry"
+            else:
+                probe = entry
+            probe.write_bytes(b"original fixture bytes")
+            target = root / (name + "-external")
+            failure = OSError("synthetic symlink creation failure")
+            try:
+                with patch.object(Path, "symlink_to", side_effect=failure):
+                    with redirected_fixture_entry(entry, target):
+                        raise AssertionError("fixture redirect unexpectedly succeeded")
+            except OSError as error:
+                require(error is failure, "fixture redirect changed the original error")
+            require(probe.read_bytes() == b"original fixture bytes",
+                    "fixture redirect did not restore original bytes")
+            require(not target.exists(), "fixture redirect left the entry moved")
+
+
 def check_dependency_root_fixtures(report, sha, root, result):
     """Exercise native root aliases and outside Gradle declaration rejection."""
     alias = root.parent / "selected-alias"
     alias.symlink_to(root, target_is_directory=True)
-    require(verify_graph(report, sha, "refs/pull/7/merge", alias) == result,
+    require(verify_graph(report, sha, FIXTURE_PR_MERGE_REF, alias) == result,
             "explicit root alias changed dependency-graph qualification")
     outside = root.parent / "selected-external"
     outside.mkdir()
     for relative in (APP_BUILD_FILE, HELPER_BUILD_FILE, "android/helper"):
         entry = root / relative
         target = outside / entry.name
-        is_directory = entry.is_dir()
-        entry.rename(target)
-        entry.symlink_to(target, target_is_directory=is_directory)
-        try:
-            verify_graph(report, sha, "refs/pull/7/merge", root)
-        except RuntimeError as exc:
-            require("outside selected root" in str(exc), "unexpected external Gradle path rejection")
-        else:
-            raise AssertionError(f"external Gradle path accepted: {relative}")
-        finally:
-            entry.unlink()
-            target.rename(entry)
+        with redirected_fixture_entry(entry, target):
+            try:
+                verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
+            except RuntimeError as exc:
+                require("outside selected root" in str(exc), "unexpected external Gradle path rejection")
+            else:
+                raise AssertionError(f"external Gradle path accepted: {relative}")
 
 
 def self_test() -> None:
     import tempfile
 
+    check_fixture_redirect_rollback()
+
     sha = "a" * 40
     pull = {"head": {"sha": sha}, "changed_files": 1}
-    assert classify(
-        pull,
-        [[{"filename": APP_BUILD_FILE, "status": "modified"}]],
-        sha,
+    require(
+        classify(pull, [[{"filename": APP_BUILD_FILE, "status": "modified"}]], sha),
+        "app Gradle changes must require dependency-submission validation",
     )
-    assert classify(
-        pull,
-        [[{"filename": ".github/workflows/ci.yml", "status": "modified"}]],
-        sha,
+    require(
+        classify(pull, [[{"filename": ".github/workflows/ci.yml", "status": "modified"}]], sha),
+        "CI workflow changes must require dependency-submission validation",
     )
     require(
         classify(pull, [[{"filename": "scripts/lib/repository_path.py", "status": "modified"}]], sha),
@@ -335,10 +374,9 @@ def self_test() -> None:
         classify(pull, [[{"filename": "scripts/lib/repository_path_fixtures.py", "status": "modified"}]], sha),
         "repository path fixtures must require dependency-submission validation",
     )
-    assert not classify(
-        pull,
-        [[{"filename": "README.md", "status": "modified"}]],
-        sha,
+    require(
+        not classify(pull, [[{"filename": "README.md", "status": "modified"}]], sha),
+        "README-only changes must not require dependency-submission validation",
     )
 
     bad_cases = (
@@ -443,16 +481,19 @@ def self_test() -> None:
         resolved = {coord: {"relationship": "direct"} for coord in coords}
         graph = {
             "sha": sha,
-            "ref": "refs/pull/7/merge",
+            "ref": FIXTURE_PR_MERGE_REF,
             "manifests": {"android": {"resolved": resolved}},
         }
         report = Path(tmp) / "external-report"
         report.mkdir()
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
-        result = verify_graph(report, sha, "refs/pull/7/merge", root)
-        assert result["required_coordinates"] == 3
-        assert result["excluded_build_tools"] == 2
-        assert result["production_evidence"] is False
+        result = verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
+        require(result["required_coordinates"] == 3,
+                "fixture graph must contain three app coordinates")
+        require(result["excluded_build_tools"] == 2,
+                "fixture graph must exclude two build-tool coordinates")
+        require(result["production_evidence"] is False,
+                "fixture graph must never be production evidence")
 
         check_dependency_root_fixtures(report, sha, root, result)
 
@@ -462,7 +503,7 @@ def self_test() -> None:
         })
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
         try:
-            verify_graph(report, sha, "refs/pull/7/merge", root)
+            verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
         except ValueError:
             pass
         else:
@@ -480,7 +521,7 @@ def self_test() -> None:
         graph["sha"] = "b" * 40
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
         try:
-            verify_graph(report, sha, "refs/pull/7/merge", root)
+            verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
         except ValueError:
             pass
         else:
