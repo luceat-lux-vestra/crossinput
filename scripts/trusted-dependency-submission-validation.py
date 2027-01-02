@@ -8,6 +8,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from repository_path import RepositoryPathError, repository_path  # noqa: E402
+
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 ACTION_PREFIXES = (
@@ -26,6 +29,7 @@ CONTROL_PATHS = {
     "scripts/trusted-dependency-submission-validation.py",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
+    "scripts/lib/repository_path.py",
 }
 
 
@@ -189,7 +193,7 @@ def check_contract(production: str, pr_workflow: str) -> None:
 
 
 def declared_app_coordinates(root: Path) -> set[str]:
-    app = (root / "android/helper/app/build.gradle.kts").read_text(encoding="utf-8")
+    app = repository_path(root, "android/helper/app/build.gradle.kts").read_text(encoding="utf-8")
     coordinates = set(re.findall(
         r'\b[A-Za-z][A-Za-z0-9_]*\("([^"]+:[^"]+:[^"]+)"\)',
         app,
@@ -199,7 +203,7 @@ def declared_app_coordinates(root: Path) -> set[str]:
 
 
 def build_tool_coordinates(root: Path) -> set[str]:
-    top = (root / "android/helper/build.gradle.kts").read_text(encoding="utf-8")
+    top = repository_path(root, "android/helper/build.gradle.kts").read_text(encoding="utf-8")
     kgp = re.findall(
         r'classpath\("org[.]jetbrains[.]kotlin:kotlin-gradle-plugin:([^"]+)"\)',
         top,
@@ -295,6 +299,7 @@ def self_test() -> None:
         [[{"filename": ".github/workflows/ci.yml", "status": "modified"}]],
         sha,
     )
+    assert classify(pull, [[{"filename": "scripts/lib/repository_path.py", "status": "modified"}]], sha)
     assert not classify(
         pull,
         [[{"filename": "README.md", "status": "modified"}]],
@@ -383,7 +388,7 @@ def self_test() -> None:
             raise AssertionError("unsafe PR dependency adapter contract was accepted")
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp) / "selected"
         (root / "android/helper/app").mkdir(parents=True)
         (root / "android/helper/build.gradle.kts").write_text(
             'buildscript { dependencies { '
@@ -406,13 +411,35 @@ def self_test() -> None:
             "ref": "refs/pull/7/merge",
             "manifests": {"android": {"resolved": resolved}},
         }
-        report = root / "report"
+        report = Path(tmp) / "external-report"
         report.mkdir()
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
         result = verify_graph(report, sha, "refs/pull/7/merge", root)
         assert result["required_coordinates"] == 3
         assert result["excluded_build_tools"] == 2
         assert result["production_evidence"] is False
+
+        alias = Path(tmp) / "selected-alias"
+        alias.symlink_to(root, target_is_directory=True)
+        assert verify_graph(report, sha, "refs/pull/7/merge", alias) == result
+        outside = Path(tmp) / "selected-external"
+        outside.mkdir()
+        for relative in ("android/helper/app/build.gradle.kts", "android/helper/build.gradle.kts",
+                         "android/helper"):
+            entry = root / relative
+            target = outside / entry.name
+            is_directory = entry.is_dir()
+            entry.rename(target)
+            entry.symlink_to(target, target_is_directory=is_directory)
+            try:
+                verify_graph(report, sha, "refs/pull/7/merge", root)
+            except RuntimeError as exc:
+                assert "outside selected root" in str(exc)
+            else:
+                raise AssertionError(f"external Gradle path accepted: {relative}")
+            finally:
+                entry.unlink()
+                target.rename(entry)
 
         graph["manifests"]["android"]["resolved"].update({
             coord: {"relationship": "direct"}
@@ -489,7 +516,7 @@ def main() -> int:
             ))
         else:
             self_test()
-    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError, RepositoryPathError) as exc:
         print(
             f"::error::Trusted Android dependency-submission PR validation rejected: {exc}",
             file=sys.stderr,

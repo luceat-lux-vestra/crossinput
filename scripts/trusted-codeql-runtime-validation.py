@@ -36,6 +36,7 @@ RELEVANT_PATHS = frozenset({
     ".github/workflows/ci.yml",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
+    "scripts/lib/repository_path.py",
     "scripts/release_codeql_verdict.py",
     "scripts/release_codeql_gate.py",
     "scripts/trusted-codeql-runtime-validation.py",
@@ -377,6 +378,10 @@ def self_test() -> None:
     assert classify(pull, [[{
         "filename": "scripts/trusted-codeql-runtime-validation.py",
         "status": "added",
+    }]], sha)
+    assert classify(pull, [[{
+        "filename": "scripts/lib/repository_path.py",
+        "status": "modified",
     }]], sha)
     assert not classify(pull, [[{
         "filename": "README.md",
