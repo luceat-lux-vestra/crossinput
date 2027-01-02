@@ -731,6 +731,29 @@ def check_required_gates(workflows, policy, findings):
                              f"declared producer in .github/hardening-policy.json")
 
 
+def check_macos_debug_qualification(macos_job, findings):
+    """Keep compile-only Draft and test-bearing debug qualification complementary."""
+    # Exactly one debug build graph is needed: valid Draft PRs compile
+    # only; every other eligible route must build and execute the tests.
+    expected_debug_steps = {
+        "Swift Build": (
+            "${{ needs.scope.outputs.scope_valid == 'true' && needs.scope.outputs.pr_draft == 'true' }}",
+            "cd apps/macos\nswift build",
+        ),
+        "Swift Test": (
+            "${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}",
+            "cd apps/macos\nswift test",
+        ),
+    }
+    for step_name, (guard, command) in expected_debug_steps.items():
+        matching = [step for step in steps_of(macos_job)
+                    if isinstance(step, dict) and step.get("name") == step_name]
+        if (len(matching) != 1 or str(matching[0].get("if") or "").strip() != guard
+                or str(matching[0].get("run") or "").strip() != command):
+            findings.add("CI_SCOPE_POLICY", "ci.yml:macos-app",
+                         f"debug qualification step {step_name!r} lost its exact guard or command")
+
+
 def check_docs_only_fast_path(workflows, findings, root=None):
     """Keep the centralized two-tier scope classifier narrow and fail-closed."""
     workflow = workflows.get("ci.yml")
@@ -822,25 +845,7 @@ def check_docs_only_fast_path(workflows, findings, root=None):
 
     macos_job = jobs.get("macos-app")
     if isinstance(macos_job, dict):
-        # Exactly one debug build graph is needed: valid Draft PRs compile
-        # only; every other eligible route must build and execute the tests.
-        expected_debug_steps = {
-            "Swift Build": (
-                "${{ needs.scope.outputs.scope_valid == 'true' && needs.scope.outputs.pr_draft == 'true' }}",
-                "cd apps/macos\nswift build",
-            ),
-            "Swift Test": (
-                "${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}",
-                "cd apps/macos\nswift test",
-            ),
-        }
-        for step_name, (guard, command) in expected_debug_steps.items():
-            matching = [step for step in steps_of(macos_job)
-                        if isinstance(step, dict) and step.get("name") == step_name]
-            if (len(matching) != 1 or str(matching[0].get("if") or "").strip() != guard
-                    or str(matching[0].get("run") or "").strip() != command):
-                findings.add("CI_SCOPE_POLICY", "ci.yml:macos-app",
-                             f"debug qualification step {step_name!r} lost its exact guard or command")
+        check_macos_debug_qualification(macos_job, findings)
 
         expected_full_guard = (
             "${{ needs.scope.outputs.scope_valid != 'true' || "
