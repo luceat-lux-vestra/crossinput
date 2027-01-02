@@ -36,6 +36,8 @@ RELEVANT_PATHS = frozenset({
     ".github/workflows/ci.yml",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
+    "scripts/lib/repository_path.py",
+    "scripts/lib/repository_path_fixtures.py",
     "scripts/release_codeql_verdict.py",
     "scripts/release_codeql_gate.py",
     "scripts/trusted-codeql-runtime-validation.py",
@@ -378,6 +380,14 @@ def self_test() -> None:
         "filename": "scripts/trusted-codeql-runtime-validation.py",
         "status": "added",
     }]], sha)
+    require(classify(pull, [[{
+        "filename": "scripts/lib/repository_path.py",
+        "status": "modified",
+    }]], sha), "repository path helper changes must require CodeQL runtime validation")
+    require(classify(pull, [[{
+        "filename": "scripts/lib/repository_path_fixtures.py",
+        "status": "modified",
+    }]], sha), "repository path fixtures must require CodeQL runtime validation")
     assert not classify(pull, [[{
         "filename": "README.md",
         "status": "modified",

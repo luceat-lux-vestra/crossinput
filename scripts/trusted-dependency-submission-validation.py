@@ -8,6 +8,11 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from repository_path import RepositoryPathError, repository_path
+
+APP_BUILD_FILE = "android/helper/app/build.gradle.kts"
+HELPER_BUILD_FILE = "android/helper/build.gradle.kts"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 ACTION_PREFIXES = (
@@ -26,6 +31,8 @@ CONTROL_PATHS = {
     "scripts/trusted-dependency-submission-validation.py",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
+    "scripts/lib/repository_path.py",
+    "scripts/lib/repository_path_fixtures.py",
 }
 
 
@@ -189,7 +196,7 @@ def check_contract(production: str, pr_workflow: str) -> None:
 
 
 def declared_app_coordinates(root: Path) -> set[str]:
-    app = (root / "android/helper/app/build.gradle.kts").read_text(encoding="utf-8")
+    app = repository_path(root, APP_BUILD_FILE).read_text(encoding="utf-8")
     coordinates = set(re.findall(
         r'\b[A-Za-z][A-Za-z0-9_]*\("([^"]+:[^"]+:[^"]+)"\)',
         app,
@@ -199,7 +206,7 @@ def declared_app_coordinates(root: Path) -> set[str]:
 
 
 def build_tool_coordinates(root: Path) -> set[str]:
-    top = (root / "android/helper/build.gradle.kts").read_text(encoding="utf-8")
+    top = repository_path(root, HELPER_BUILD_FILE).read_text(encoding="utf-8")
     kgp = re.findall(
         r'classpath\("org[.]jetbrains[.]kotlin:kotlin-gradle-plugin:([^"]+)"\)',
         top,
@@ -280,6 +287,31 @@ def verify_graph(
     }
 
 
+def check_dependency_root_fixtures(report, sha, root, result):
+    """Exercise native root aliases and outside Gradle declaration rejection."""
+    alias = root.parent / "selected-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    require(verify_graph(report, sha, "refs/pull/7/merge", alias) == result,
+            "explicit root alias changed dependency-graph qualification")
+    outside = root.parent / "selected-external"
+    outside.mkdir()
+    for relative in (APP_BUILD_FILE, HELPER_BUILD_FILE, "android/helper"):
+        entry = root / relative
+        target = outside / entry.name
+        is_directory = entry.is_dir()
+        entry.rename(target)
+        entry.symlink_to(target, target_is_directory=is_directory)
+        try:
+            verify_graph(report, sha, "refs/pull/7/merge", root)
+        except RuntimeError as exc:
+            require("outside selected root" in str(exc), "unexpected external Gradle path rejection")
+        else:
+            raise AssertionError(f"external Gradle path accepted: {relative}")
+        finally:
+            entry.unlink()
+            target.rename(entry)
+
+
 def self_test() -> None:
     import tempfile
 
@@ -287,13 +319,21 @@ def self_test() -> None:
     pull = {"head": {"sha": sha}, "changed_files": 1}
     assert classify(
         pull,
-        [[{"filename": "android/helper/app/build.gradle.kts", "status": "modified"}]],
+        [[{"filename": APP_BUILD_FILE, "status": "modified"}]],
         sha,
     )
     assert classify(
         pull,
         [[{"filename": ".github/workflows/ci.yml", "status": "modified"}]],
         sha,
+    )
+    require(
+        classify(pull, [[{"filename": "scripts/lib/repository_path.py", "status": "modified"}]], sha),
+        "repository path helper changes must require dependency-submission validation",
+    )
+    require(
+        classify(pull, [[{"filename": "scripts/lib/repository_path_fixtures.py", "status": "modified"}]], sha),
+        "repository path fixtures must require dependency-submission validation",
     )
     assert not classify(
         pull,
@@ -383,15 +423,15 @@ def self_test() -> None:
             raise AssertionError("unsafe PR dependency adapter contract was accepted")
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp) / "selected"
         (root / "android/helper/app").mkdir(parents=True)
-        (root / "android/helper/build.gradle.kts").write_text(
+        (root / HELPER_BUILD_FILE).write_text(
             'buildscript { dependencies { '
             'classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") } }\n'
             'plugins { id("com.android.application") version "9.5.0" apply false }\n',
             encoding="utf-8",
         )
-        (root / "android/helper/app/build.gradle.kts").write_text(
+        (root / APP_BUILD_FILE).write_text(
             'dependencies {\n'
             '  testImplementation("junit:junit:4.13.2")\n'
             '  testImplementation("org.mockito:mockito-core:5.24.0")\n'
@@ -406,13 +446,15 @@ def self_test() -> None:
             "ref": "refs/pull/7/merge",
             "manifests": {"android": {"resolved": resolved}},
         }
-        report = root / "report"
+        report = Path(tmp) / "external-report"
         report.mkdir()
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
         result = verify_graph(report, sha, "refs/pull/7/merge", root)
         assert result["required_coordinates"] == 3
         assert result["excluded_build_tools"] == 2
         assert result["production_evidence"] is False
+
+        check_dependency_root_fixtures(report, sha, root, result)
 
         graph["manifests"]["android"]["resolved"].update({
             coord: {"relationship": "direct"}
@@ -489,7 +531,7 @@ def main() -> int:
             ))
         else:
             self_test()
-    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, RepositoryPathError) as exc:
         print(
             f"::error::Trusted Android dependency-submission PR validation rejected: {exc}",
             file=sys.stderr,

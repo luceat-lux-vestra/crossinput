@@ -17,8 +17,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 
-import workflow_yaml  # noqa: E402
+import workflow_yaml
+from repository_path import RepositoryEscapeError, RepositoryPathError, repository_path
 
+GITHUB_DIRECTORY = ".github"
+# SHA-256 of the exact bytes in reviewed v1 Git blob
+# 00f2397d37f525d56e73bf16a537f9b6df02af60; the pin protects workflow identity.
+JAVA_LTS_RESOLVER_SHA256 = "ba88f36f7787beea896b9122e10b55a3ec632f28c80201040450ffb940e25ba4"
 SHA_PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 LABEL_DEF = re.compile(r"\[\s*'([A-Za-z0-9/_-]+)'\s*,\s*'[0-9A-Fa-f]{6}'")
 FRONT_MATTER_LABELS = re.compile(r"^labels:\s*(.+)$", re.MULTILINE)
@@ -49,12 +54,12 @@ class Findings:
         self.items.append((code, where, message))
 
 def load_workflows(root):
-    directory = os.path.join(root, ".github", "workflows")
+    directory = repository_path(root, GITHUB_DIRECTORY, "workflows")
     workflows = {}
     for name in sorted(os.listdir(directory)):
         if not name.endswith((".yml", ".yaml")):
             continue
-        path = os.path.join(directory, name)
+        path = repository_path(root, GITHUB_DIRECTORY, "workflows", name)
         try:
             workflows[name] = workflow_yaml.load_file(path)
         except workflow_yaml.WorkflowYamlError as error:
@@ -65,11 +70,11 @@ def load_workflows(root):
 
 def check_workflow_lifecycle(root, findings):
     """Require explicit ownership and retirement for ephemeral default-branch workflows."""
-    directory = os.path.join(root, ".github", "workflows")
+    directory = repository_path(root, GITHUB_DIRECTORY, "workflows")
     for name in sorted(os.listdir(directory)):
         if not EPHEMERAL_WORKFLOW.fullmatch(name):
             continue
-        path = os.path.join(directory, name)
+        path = repository_path(root, GITHUB_DIRECTORY, "workflows", name)
         with open(path, "r", encoding="utf-8") as handle:
             header = handle.read().splitlines()[:20]
 
@@ -899,32 +904,22 @@ def check_docs_only_fast_path(workflows, findings, root=None):
         check_scope_classifier_source(root, findings)
 
 
-def confined_to_root(root, path):
-    """Both paths are canonical, so sibling prefixes cannot match."""
-    try:
-        return os.path.commonpath((root, path)) == root
-    except ValueError:
-        return False
-
-
 def check_scope_classifier_source(root, findings):
-    canonical_root = os.path.realpath(root)
-    scripts_dir = os.path.realpath(os.path.join(canonical_root, "scripts"))
-    classifier_path = os.path.realpath(os.path.join(scripts_dir, "classify_ci_scope.py"))
     where = "scripts/classify_ci_scope.py"
-    if not all(confined_to_root(canonical_root, path) for path in (scripts_dir, classifier_path)):
+    try:
+        scripts_dir = repository_path(root, "scripts")
+        classifier_path = repository_path(root, where)
+    except RepositoryEscapeError:
         findings.add("CI_SCOPE_POLICY", where, "scope classifier resolves outside selected root")
+        return
+    except RepositoryPathError as error:
+        findings.add("CI_SCOPE_POLICY", where, f"unreadable scope classifier: {error}")
         return
     if not os.path.isfile(classifier_path):
         if os.path.isdir(scripts_dir):
             findings.add("CI_SCOPE_POLICY", where, "scripts/classify_ci_scope.py is missing")
         return
     try:
-        # Non-strict realpath can collapse invalid components or a trailing
-        # separator. Require the native spelling to identify the same file.
-        if not os.path.samefile(os.path.join(root, where), classifier_path):
-            findings.add("CI_SCOPE_POLICY", where, "scope classifier native path differs from canonical source")
-            return
         with open(classifier_path, "r", encoding="utf-8") as handle:
             classifier_src = handle.read()
     except OSError as error:
@@ -1135,7 +1130,7 @@ def check_runner_policy(root, workflows, policy, findings):
 
     # The central audit consumes the same tracked ownership registry.
     try:
-        with open(os.path.join(root, ".github", "dependency-update-policy.json"), encoding="utf-8") as handle:
+        with open(repository_path(root, GITHUB_DIRECTORY, "dependency-update-policy.json"), encoding="utf-8") as handle:
             entries = json.load(handle)["entries"]
         owners = {entry["id"]: entry for entry in entries}
         linux_owner = owners["github-hosted-linux-arm64"]
@@ -1240,7 +1235,7 @@ def check_runner_policy(root, workflows, policy, findings):
         findings.add("RUNNER_POLICY", ".github/dependency-update-policy.json",
                      f"cannot validate runner ownership: {error}")
 
-    config_path = os.path.join(root, ".github", "actionlint.yaml")
+    config_path = repository_path(root, GITHUB_DIRECTORY, "actionlint.yaml")
     try:
         actionlint = workflow_yaml.load_file(config_path)
     except (OSError, workflow_yaml.WorkflowYamlError) as error:
@@ -1269,13 +1264,13 @@ def check_java_lts_resolver(root, findings):
     """Bind the isolated, read-only reusable workflow to EG's reviewed v1 contract."""
     path = ".github/workflows/java-lts.yml"
     try:
-        with open(os.path.join(root, path), "rb") as handle:
+        with open(repository_path(root, path), "rb") as handle:
             raw = handle.read()
-        blob = hashlib.sha1(f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest()
+        digest = hashlib.sha256(raw).hexdigest()
     except OSError as error:
         findings.add("JAVA_LIFECYCLE", path, f"cannot read canonical resolver: {error}")
         return
-    if blob != "00f2397d37f525d56e73bf16a537f9b6df02af60":
+    if digest != JAVA_LTS_RESOLVER_SHA256:
         findings.add("JAVA_LIFECYCLE", path, "canonical Java LTS resolver drift")
 
 
@@ -1298,7 +1293,7 @@ def managed_labels(root):
     """Labels the labeler workflows create/maintain, i.e. guaranteed to exist."""
     names = set()
     for filename in ("issue-labeler.yml", "pr-labeler.yml"):
-        path = os.path.join(root, ".github", "workflows", filename)
+        path = repository_path(root, GITHUB_DIRECTORY, "workflows", filename)
         if not os.path.exists(path):
             continue
         with open(path, "r", encoding="utf-8") as handle:
@@ -1313,7 +1308,7 @@ def check_labels(root, findings):
                      "no managed label definitions found; label drift cannot be checked")
         return
 
-    labeler_path = os.path.join(root, ".github", "labeler.yml")
+    labeler_path = repository_path(root, GITHUB_DIRECTORY, "labeler.yml")
     if os.path.exists(labeler_path):
         for key, value in workflow_yaml.load_file(labeler_path).items():
             if not isinstance(value, list):
@@ -1322,10 +1317,10 @@ def check_labels(root, findings):
                 findings.add("LABEL_UNMANAGED", ".github/labeler.yml",
                              f"path rule applies label {key!r} that no workflow guarantees exists")
 
-    template_dir = os.path.join(root, ".github", "ISSUE_TEMPLATE")
+    template_dir = repository_path(root, GITHUB_DIRECTORY, "ISSUE_TEMPLATE")
     if os.path.isdir(template_dir):
         for name in sorted(os.listdir(template_dir)):
-            path = os.path.join(template_dir, name)
+            path = repository_path(root, GITHUB_DIRECTORY, "ISSUE_TEMPLATE", name)
             if not os.path.isfile(path):
                 continue
             with open(path, "r", encoding="utf-8") as handle:
@@ -1340,7 +1335,7 @@ def check_labels(root, findings):
                                      f"issue form applies label {label!r} that no workflow "
                                      f"guarantees exists")
 
-    dependabot_path = os.path.join(root, ".github", "dependabot.yml")
+    dependabot_path = repository_path(root, GITHUB_DIRECTORY, "dependabot.yml")
     if os.path.exists(dependabot_path):
         for update in workflow_yaml.load_file(dependabot_path).get("updates") or []:
             for label in update.get("labels") or []:
@@ -1383,7 +1378,7 @@ def check_issue_labeler_safety(root, workflows, findings):
         findings.add("LABEL_BACKFILL_ENV", "issue-labeler.yml:classify",
                      "BACKFILL must derive from workflow_dispatch backfill input")
 
-    path = os.path.join(root, ".github", "workflows", "issue-labeler.yml")
+    path = repository_path(root, GITHUB_DIRECTORY, "workflows", "issue-labeler.yml")
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
 
@@ -1425,10 +1420,9 @@ def check_codeql_authority(root, workflows, policy, findings):
             if not isinstance(step, dict):
                 continue
             uses = str(step.get("uses") or "")
-            if uses.startswith("github/codeql-action/init@"):
-                if "tools" in (step.get("with") or {}):
-                    findings.add("CODEQL_TOOLS_OVERRIDE", f"codeql.yml:{job_id}",
-                                 "pinned CodeQL bundle must not be replaced by custom tools")
+            if uses.startswith("github/codeql-action/init@") and "tools" in (step.get("with") or {}):
+                findings.add("CODEQL_TOOLS_OVERRIDE", f"codeql.yml:{job_id}",
+                             "pinned CodeQL bundle must not be replaced by custom tools")
 
     if set(jobs) != {"scan-guard", "java-lts", "analyze"}:
         findings.add("CODEQL_SCOPE_RETIRED", where,
@@ -1715,7 +1709,7 @@ def check_release_provenance(root, workflows, policy, findings):
             findings.add("RELEASE_ATTESTATION_PERMISSION", filename,
                          f"release job must grant job-local {scope}: write")
 
-    path = os.path.join(root, ".github", "workflows", filename)
+    path = repository_path(root, GITHUB_DIRECTORY, "workflows", filename)
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
 
@@ -1835,7 +1829,15 @@ def main():
         os.path.abspath(__file__))))
     args = parser.parse_args()
 
-    policy_path = os.path.join(args.root, ".github", "hardening-policy.json")
+    try:
+        return audit(args.root)
+    except RepositoryPathError as error:
+        print(f"ROOT_BOUNDARY: {error}", file=sys.stderr)
+        return 1
+
+
+def audit(root):
+    policy_path = repository_path(root, GITHUB_DIRECTORY, "hardening-policy.json")
     try:
         with open(policy_path, "r", encoding="utf-8") as handle:
             policy = json.load(handle)
@@ -1843,28 +1845,28 @@ def main():
         print(f"AUDIT ABORTED: cannot read {policy_path}: {error}", file=sys.stderr)
         return 2
 
-    workflows = load_workflows(args.root)
+    workflows = load_workflows(root)
     findings = Findings()
 
-    check_workflow_lifecycle(args.root, findings)
+    check_workflow_lifecycle(root, findings)
     check_required_gates(workflows, policy, findings)
     check_staged_gates(workflows, policy, findings)
-    check_docs_only_fast_path(workflows, findings, root=args.root)
+    check_docs_only_fast_path(workflows, findings, root=root)
     check_action_pins(workflows, findings)
     check_permissions(workflows, policy, findings)
     check_trust_boundaries(workflows, policy, findings)
-    check_runner_policy(args.root, workflows, policy, findings)
-    check_java_lts_resolver(args.root, findings)
+    check_runner_policy(root, workflows, policy, findings)
+    check_java_lts_resolver(root, findings)
     check_hygiene(workflows, findings)
-    check_labels(args.root, findings)
-    check_issue_labeler_safety(args.root, workflows, findings)
-    check_codeql_authority(args.root, workflows, policy, findings)
+    check_labels(root, findings)
+    check_issue_labeler_safety(root, workflows, findings)
+    check_codeql_authority(root, workflows, policy, findings)
     check_codeql_pr_runtime_contract(workflows, findings)
     check_android_seed_contract(workflows, findings)
     check_android_dependency_submission_contract(workflows, findings)
     check_ruleset_policy(policy, findings)
-    check_release_provenance(args.root, workflows, policy, findings)
-    check_release_codeql_security(args.root, workflows, policy, findings)
+    check_release_provenance(root, workflows, policy, findings)
+    check_release_codeql_security(root, workflows, policy, findings)
     if not findings.items:
         print(f"hardening policy OK: {len(workflows)} workflow(s), "
               f"{len(policy['required_status_checks'])} required context(s)")
