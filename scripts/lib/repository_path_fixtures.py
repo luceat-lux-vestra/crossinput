@@ -216,6 +216,28 @@ def dangling_optional_file(root, *, external=False):
         raise AssertionError("dangling optional fixture unexpectedly resolves")
 
 
+def dangling_classifier_ancestor(root):
+    """A broken scripts-directory link is not the deliberately absent fixture directory."""
+    path = os.path.join(root, "scripts")
+    shutil.rmtree(path)
+    os.symlink("missing-scripts", path, target_is_directory=True)
+    if os.path.exists(path):
+        raise AssertionError("dangling classifier fixture unexpectedly resolves")
+
+
+def dangling_optional_chain(root, *, malformed=False):
+    """Keep a final absent link chain distinct from a malformed native parent step."""
+    path = os.path.join(root, GITHUB_DIRECTORY, "labeler.yml")
+    os.unlink(path)
+    if malformed:
+        os.symlink("missing-parent/../missing-labeler.yml", path)
+    else:
+        os.symlink("labeler-alias", path)
+        os.symlink("missing-labeler.yml", os.path.join(root, GITHUB_DIRECTORY, "labeler-alias"))
+    if os.path.exists(path):
+        raise AssertionError("optional link fixture unexpectedly resolves")
+
+
 def selected_root_native_parent(repo_root, run_checker, failures):
     """An explicit root must resolve as the OS sees it, not a lexical decoy."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -287,6 +309,8 @@ def run_repository_path_fixtures(repo_root, run_checker, case, positive_case, fa
                   lambda root: redirect_classifier_native_path(root, "directory-parent"))
     positive_case("scope classifier accepts valid directory/.. ancestor link",
                   lambda root: redirect_classifier_native_path(root, "directory-parent", ancestor=True))
+    case("scope classifier rejects dangling intermediate scripts link",
+         dangling_classifier_ancestor, scope_native)
     positive_case("scope classifier accepts fixture without scripts directory",
                   lambda root: shutil.rmtree(os.path.join(root, "scripts")))
     case("scope classifier cannot be absent from existing scripts directory",
@@ -326,6 +350,9 @@ def run_repository_path_fixtures(repo_root, run_checker, case, positive_case, fa
     positive_case("repository reader accepts valid directory/.. internal target",
                   lambda root: internal_workflow_target(root, "directory-parent"))
     positive_case("repository reader accepts confined dangling optional symlink", dangling_optional_file)
+    positive_case("repository reader accepts confined dangling final link chain", dangling_optional_chain)
+    case("repository reader rejects malformed native parent even when both entries are absent",
+         lambda root: dangling_optional_chain(root, malformed=True), ROOT_BOUNDARY_FINDING)
     case("repository reader rejects external dangling optional symlink",
          lambda root: dangling_optional_file(root, external=True), ROOT_BOUNDARY_FINDING)
     for suffix in ("/", "/."):

@@ -396,8 +396,9 @@ def prove_runner_policy_confinement() -> None:
         path.symlink_to(outside)
         try:
             read_linux_arm64_runner(root)
-        except ValueError:
-            pass
+        except ValueError as error:
+            require(isinstance(error.__cause__, _repository_path.RepositoryEscapeError),
+                    "external runner policy rejected for the wrong reason")
         else:
             raise AssertionError("external canonical runner policy was accepted")
         path.unlink()
@@ -406,8 +407,9 @@ def prove_runner_policy_confinement() -> None:
         path.symlink_to(outside)
         try:
             read_linux_arm64_runner(root)
-        except ValueError:
-            pass
+        except ValueError as error:
+            require(isinstance(error.__cause__, _repository_path.RepositoryEscapeError),
+                    "external runner link chain rejected for the wrong reason")
         else:
             raise AssertionError("external canonical runner link chain was accepted")
 

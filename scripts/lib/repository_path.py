@@ -41,17 +41,24 @@ def selected_directory(root):
     return alias, canonical
 
 
-def verify_native_resolution(original, resolved, links, relative):
+def verify_native_resolution(original, resolved, links, parent_steps, relative):
     """Validate kernel pathname semantics only after the static chain is confined."""
     # Path strips lexical dots and trailing separators. An invalid target such
     # as regular-file/../valid.yml or valid.yml/ must not become a successful
     # read just because its manually resolved spelling is inside the root.
-    for link in links:
+    for directory in parent_steps:
+        # A native parent step requires an existing directory even when the
+        # final normalized entry is absent. Static confinement is already done.
+        if not directory.is_dir():
+            raise RepositoryPathError(f"{relative}: invalid native parent step")
+    for link, intermediate in links:
         try:
             link.stat()
         except FileNotFoundError:
-            # A confined dangling link is an absent entry, not a root escape.
-            # The final native/resolved comparison below still rejects mismatches.
+            # A final confined dangling link (including a chain of final
+            # links) is absence. A dangling ancestor cannot qualify a child.
+            if intermediate:
+                raise RepositoryPathError(f"{relative}: dangling intermediate link") from None
             continue
     try:
         native = original.stat()
@@ -87,14 +94,16 @@ def walk_repository_path(root_alias, canonical_root, relative):
     current = canonical_root
     pending = deque(relative.parts)
     links = []
+    parent_steps = []
     while pending:
         part = pending.popleft()
         if part == "..":
+            parent_steps.append(current)
             current = contained_parent(current, canonical_root, relative)
             continue
         candidate = current / part
         if candidate.is_symlink():
-            links.append(candidate)
+            links.append((candidate, bool(pending)))
             if len(links) > 40:
                 raise RepositoryPathError(f"{relative}: excessive repository symlinks")
             target = candidate.readlink()
@@ -103,7 +112,7 @@ def walk_repository_path(root_alias, canonical_root, relative):
                 current = canonical_root
             continue
         current = contained_component(candidate, canonical_root, relative)
-    return current, links
+    return current, links, parent_steps
 
 
 def repository_path(root, *parts):
@@ -113,8 +122,8 @@ def repository_path(root, *parts):
         raise RepositoryPathError(f"{relative}: unsafe repository-relative path")
     try:
         root_alias, canonical_root = selected_directory(root)
-        current, links = walk_repository_path(root_alias, canonical_root, relative)
-        verify_native_resolution(root_alias / relative, current, links, relative)
+        current, links, parent_steps = walk_repository_path(root_alias, canonical_root, relative)
+        verify_native_resolution(root_alias / relative, current, links, parent_steps, relative)
     except RepositoryPathError:
         raise
     except (OSError, RuntimeError) as error:

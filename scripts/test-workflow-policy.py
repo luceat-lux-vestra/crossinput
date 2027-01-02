@@ -247,17 +247,20 @@ def canonical_java_lts_input_fixtures():
         selected = outer / "selected-root"
         selected.symlink_to(root, target_is_directory=True)
         for selected_root, path_entry in ((selected, root), (root, outer)):
-            with patch.dict(globals(), {"SYSTEM_GIT": absent}), \
-                    patch.dict(os.environ, {"PATH": str(path_entry)}), \
-                    patch.object(shutil, "which") as which, \
-                    patch.object(subprocess, "run") as run:
-                try:
-                    java_lts_blob(selected_root)
-                except ValueError:
-                    which.assert_not_called()
-                    run.assert_not_called()
-                else:
-                    raise AssertionError("PATH fallback accepted when system Git was absent")
+            with patch.dict(os.environ, {"PATH": str(path_entry)}):
+                shadow = shutil.which("git")
+                if shadow is None or Path(shadow) != path_entry / "git":
+                    raise AssertionError("PATH shadow fixture did not select the intended alias")
+                with patch.dict(globals(), {"SYSTEM_GIT": absent}), \
+                        patch.object(shutil, "which", wraps=shutil.which) as which, \
+                        patch.object(subprocess, "run") as run:
+                    try:
+                        java_lts_blob(selected_root)
+                    except ValueError:
+                        which.assert_not_called()
+                        run.assert_not_called()
+                    else:
+                        raise AssertionError("PATH fallback accepted when system Git was absent")
         # The supported system Git remains selected even when checkout PATH wins.
         with patch.dict(os.environ, {"PATH": str(root)}):
             if canonical_git_executable(root) != SYSTEM_GIT.resolve(strict=True):
