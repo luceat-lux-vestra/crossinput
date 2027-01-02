@@ -122,6 +122,70 @@ def case(name, mutate, expect_code):
             print(f"  ok  {name} -> {expect_code}")
 
 
+def redirect_scope_classifier(root, *, directory):
+    """Keep classifier bytes valid, but place them in a sibling path."""
+    scripts = os.path.join(root, "scripts")
+    outside = root + "-external"
+    if directory:
+        os.rename(scripts, outside)
+        os.symlink(outside, scripts, target_is_directory=True)
+    else:
+        os.makedirs(outside)
+        classifier = os.path.join(scripts, "classify_ci_scope.py")
+        target = os.path.join(outside, "classify_ci_scope.py")
+        os.rename(classifier, target)
+        os.symlink(target, classifier)
+
+
+def redirect_classifier_native_path(root, shape, *, ancestor=False):
+    """Keep normalized bytes inside root while exercising native link lookup."""
+    source = os.path.join(root, "scripts")
+    if not ancestor:
+        source = os.path.join(source, "classify_ci_scope.py")
+    contained = os.path.join(root, "contained-classifier")
+    os.rename(source, contained)
+    if shape in ("missing-parent", "regular-parent", "directory-parent"):
+        intermediate = os.path.join(root, "intermediate")
+        if shape == "regular-parent":
+            with open(intermediate, "w", encoding="utf-8") as handle:
+                handle.write("not a directory")
+        elif shape == "directory-parent":
+            os.mkdir(intermediate)
+        target = os.path.join(intermediate, "..", "contained-classifier")
+    else:
+        target = contained + shape
+    os.symlink(target, source, target_is_directory=ancestor)
+    try:
+        os.stat(source)
+    except (FileNotFoundError, NotADirectoryError):
+        if shape == "directory-parent":
+            raise AssertionError("valid directory/.. fixture failed native lookup")
+    else:
+        if shape != "directory-parent":
+            raise AssertionError("invalid classifier link has a native target")
+
+
+def selected_root_aliases():
+    """The selected root, not the invocation path, defines confinement."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "repo")
+        os.makedirs(root)
+        shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(root, ".github"))
+        os.makedirs(os.path.join(root, "scripts"))
+        shutil.copy2(os.path.join(ROOT, "scripts", "classify_ci_scope.py"),
+                     os.path.join(root, "scripts", "classify_ci_scope.py"))
+        alias = os.path.join(tmp, "selected-alias")
+        os.symlink(root, alias, target_is_directory=True)
+        for label, path in (("absolute", root), ("relative", os.path.relpath(root)),
+                            ("selected root symlink", alias)):
+            status, output = run_checker(path)
+            name = f"scope classifier accepts {label} root"
+            if status != 0:
+                FAILURES.append(f"{name}: expected exit 0, got {status}\n{output}")
+            else:
+                print(f"  ok  {name}")
+
+
 def baseline():
     status, output = run_checker(ROOT)
     if status != 0:
@@ -479,6 +543,53 @@ def main():
              'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md"})',
              'DOC_EXACT = frozenset({"README.md", "CONTRIBUTING.md", "AGENTS.md", ".github/workflows/ci.yml"})',
              1),
+         "CI_SCOPE_POLICY")
+
+    scope_escape = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scope classifier resolves outside selected root"
+    case("scope classifier cannot be a symlink outside selected root",
+         lambda root: redirect_scope_classifier(root, directory=False), scope_escape)
+    case("scope classifier ancestor cannot be a symlink outside selected root",
+         lambda root: redirect_scope_classifier(root, directory=True), scope_escape)
+    selected_root_aliases()
+    scope_native = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: unreadable scope classifier"
+    for shape in ("missing-parent", "regular-parent", "/", "/."):
+        case(f"scope classifier rejects invalid native link target {shape}",
+             lambda root, target_shape=shape: redirect_classifier_native_path(root, target_shape),
+             scope_native)
+    for shape in ("missing-parent", "regular-parent"):
+        case(f"scope classifier rejects invalid native ancestor target {shape}",
+             lambda root, target_shape=shape: redirect_classifier_native_path(
+                 root, target_shape, ancestor=True), scope_native)
+    positive_case("scope classifier accepts valid directory/.. internal link",
+                  lambda root: redirect_classifier_native_path(root, "directory-parent"))
+    positive_case("scope classifier accepts valid directory/.. ancestor link",
+                  lambda root: redirect_classifier_native_path(root, "directory-parent", ancestor=True))
+    positive_case("scope classifier accepts fixture without scripts directory",
+                  lambda root: shutil.rmtree(os.path.join(root, "scripts")))
+    case("scope classifier cannot be absent from existing scripts directory",
+         lambda root: os.unlink(os.path.join(root, "scripts", "classify_ci_scope.py")),
+         "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scripts/classify_ci_scope.py is missing")
+
+    case("Swift Build cannot duplicate the test route",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      - name: Swift Build\n"
+             "        if: ${{ needs.scope.outputs.scope_valid == 'true' && needs.scope.outputs.pr_draft == 'true' }}",
+             "      - name: Swift Build",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("Swift Test cannot skip non-Draft qualification",
+         lambda root: edit(
+             workflow(root, "ci.yml"),
+             "      - name: Swift Test\n"
+             "        if: ${{ needs.scope.outputs.scope_valid != 'true' || needs.scope.outputs.pr_draft != 'true' }}",
+             "      - name: Swift Test\n        if: ${{ false }}",
+             1),
+         "CI_SCOPE_POLICY")
+
+    case("Swift Build cannot omit draft compilation",
+         lambda root: edit(workflow(root, "ci.yml"), "          swift build\n", "          true\n", 1),
          "CI_SCOPE_POLICY")
 
     case("release packaging full qualification guard cannot disappear",

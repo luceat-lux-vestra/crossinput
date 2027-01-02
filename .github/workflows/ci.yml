@@ -135,7 +135,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Ready and fail-closed routes compile the debug products in Swift Test.
+      # Keep compile-only validation for valid Draft PRs without running tests.
       - name: Swift Build
+        if: ${{ needs.scope.outputs.scope_valid == 'true' && needs.scope.outputs.pr_draft == 'true' }}
         run: |
           cd apps/macos
           swift build
