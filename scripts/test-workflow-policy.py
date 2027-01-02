@@ -10,6 +10,7 @@ fail is not a gate, so the unmutated tree must also pass. Run:
 Exit 0 = all fixtures pass.
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -17,12 +18,34 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CHECKER = os.path.join(HERE, "check-workflow-policy.py")
+REPOSITORY_PATH_FIXTURES = os.path.join(HERE, "lib", "repository_path_fixtures.py")
+REPOSITORY_PATH_SOURCE = os.path.join(HERE, "lib", "repository_path.py")
+SYSTEM_GIT = Path("/usr/bin/git")
 
 FAILURES = []
+
+
+def load_checkout_module(name, source):
+    """Load this checkout's exact source, not an ambient package."""
+    spec = importlib.util.spec_from_file_location(name, source)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load checkout module: {source}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_repository_path_fixtures():
+    return load_checkout_module("repository_path_fixtures", REPOSITORY_PATH_FIXTURES)
+
+
+_repository_path = load_checkout_module("provenance_repository_path", REPOSITORY_PATH_SOURCE)
 
 
 def run_checker(root):
@@ -122,68 +145,127 @@ def case(name, mutate, expect_code):
             print(f"  ok  {name} -> {expect_code}")
 
 
-def redirect_scope_classifier(root, *, directory):
-    """Keep classifier bytes valid, but place them in a sibling path."""
-    scripts = os.path.join(root, "scripts")
-    outside = root + "-external"
-    if directory:
-        os.rename(scripts, outside)
-        os.symlink(outside, scripts, target_is_directory=True)
-    else:
-        os.makedirs(outside)
-        classifier = os.path.join(scripts, "classify_ci_scope.py")
-        target = os.path.join(outside, "classify_ci_scope.py")
-        os.rename(classifier, target)
-        os.symlink(target, classifier)
-
-
-def redirect_classifier_native_path(root, shape, *, ancestor=False):
-    """Keep normalized bytes inside root while exercising native link lookup."""
-    source = os.path.join(root, "scripts")
-    if not ancestor:
-        source = os.path.join(source, "classify_ci_scope.py")
-    contained = os.path.join(root, "contained-classifier")
-    os.rename(source, contained)
-    if shape in ("missing-parent", "regular-parent", "directory-parent"):
-        intermediate = os.path.join(root, "intermediate")
-        if shape == "regular-parent":
-            with open(intermediate, "w", encoding="utf-8") as handle:
-                handle.write("not a directory")
-        elif shape == "directory-parent":
-            os.mkdir(intermediate)
-        target = os.path.join(intermediate, "..", "contained-classifier")
-    else:
-        target = contained + shape
-    os.symlink(target, source, target_is_directory=ancestor)
+def canonical_git_executable(root):
+    """Require the system Git on the supported macOS/Linux fixture hosts."""
+    candidate = SYSTEM_GIT
+    if not candidate.is_absolute():
+        raise ValueError("System Git executable must be absolute")
     try:
-        os.stat(source)
-    except (FileNotFoundError, NotADirectoryError):
-        if shape == "directory-parent":
-            raise AssertionError("valid directory/.. fixture failed native lookup")
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError("Required system Git /usr/bin/git is unavailable") from error
+    root_alias, canonical_root = _repository_path.selected_directory(root)
+    if (candidate.is_relative_to(root_alias) or candidate.is_relative_to(canonical_root)
+            or resolved.is_relative_to(canonical_root)):
+        raise ValueError("System Git executable must be outside selected root")
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise ValueError("System Git must be an executable regular file")
+    return resolved
+
+
+def java_lts_blob(root):
+    executable = canonical_git_executable(root)
+    resolver = _repository_path.repository_path(root, ".github", "workflows", "java-lts.yml")
+    if not resolver.is_file():
+        raise ValueError("Canonical Java LTS resolver must be a regular file")
+    return subprocess.run(
+        [str(executable), "hash-object", "--no-filters", str(resolver)],
+        cwd=root, capture_output=True, text=True, check=False, shell=False)
+
+
+def canonical_java_lts_provenance():
+    """The stronger raw-byte pin must preserve the reviewed Git blob identity."""
+    try:
+        result = java_lts_blob(ROOT)
+    except (OSError, ValueError, _repository_path.RepositoryPathError) as error:
+        FAILURES.append(f"Canonical Java LTS provenance inputs are invalid: {error}")
+        return
+    if result.returncode != 0 or result.stdout.strip() != "00f2397d37f525d56e73bf16a537f9b6df02af60":
+        FAILURES.append("canonical Java LTS resolver is not the reviewed v1 Git blob")
     else:
-        if shape != "directory-parent":
-            raise AssertionError("invalid classifier link has a native target")
+        print("  ok  canonical Java LTS resolver retains reviewed Git blob provenance")
 
 
-def selected_root_aliases():
-    """The selected root, not the invocation path, defines confinement."""
+def canonical_java_lts_input_fixtures():
+    """Never select Git from PATH or pass an unconfined workflow path."""
     with tempfile.TemporaryDirectory() as tmp:
-        root = os.path.join(tmp, "repo")
-        os.makedirs(root)
-        shutil.copytree(os.path.join(ROOT, ".github"), os.path.join(root, ".github"))
-        os.makedirs(os.path.join(root, "scripts"))
-        shutil.copy2(os.path.join(ROOT, "scripts", "classify_ci_scope.py"),
-                     os.path.join(root, "scripts", "classify_ci_scope.py"))
-        alias = os.path.join(tmp, "selected-alias")
-        os.symlink(root, alias, target_is_directory=True)
-        for label, path in (("absolute", root), ("relative", os.path.relpath(root)),
-                            ("selected root symlink", alias)):
-            status, output = run_checker(path)
-            name = f"scope classifier accepts {label} root"
-            if status != 0:
-                FAILURES.append(f"{name}: expected exit 0, got {status}\n{output}")
+        outer = Path(tmp).resolve()
+        root = outer / "repo"
+        root.mkdir()
+        trusted = outer / "system-git-fixture"
+        trusted.write_text("inert fixture executable", encoding="utf-8")
+        trusted.chmod(0o700)
+        local = root / "git"
+        local.write_text("inert checkout fixture", encoding="utf-8")
+        local.chmod(0o700)
+        external_alias = outer / "external-git-alias"
+        external_alias.symlink_to(local)
+        internal_alias = root / "internal-git-alias"
+        internal_alias.symlink_to(trusted)
+        non_executable = outer / "non-executable"
+        non_executable.touch(mode=0o600)
+        absent = outer / "absent-system-git"
+        for invalid in (Path("relative/git"), outer, non_executable, local,
+                        external_alias, internal_alias, absent):
+            with patch.dict(globals(), {"SYSTEM_GIT": invalid}), \
+                    patch.object(subprocess, "run") as run:
+                try:
+                    java_lts_blob(root)
+                except (ValueError, OSError):
+                    run.assert_not_called()
+                else:
+                    raise AssertionError("invalid system Git was accepted")
+        path = root / ".github" / "workflows" / "java-lts.yml"
+        path.parent.mkdir(parents=True)
+        external = outer / "java-lts.yml"
+        external.touch()
+        path.symlink_to(external)
+        with patch.dict(globals(), {"SYSTEM_GIT": trusted}), \
+                patch.object(subprocess, "run") as run:
+            try:
+                java_lts_blob(root)
+            except _repository_path.RepositoryEscapeError:
+                run.assert_not_called()
             else:
-                print(f"  ok  {name}")
+                raise AssertionError("external canonical resolver was accepted")
+        path.unlink()
+        contained = root / "contained-java-lts.yml"
+        contained.touch()
+        path.symlink_to(contained)
+        with patch.dict(globals(), {"SYSTEM_GIT": trusted}), \
+                patch.object(subprocess, "run") as run:
+            java_lts_blob(root)
+            run.assert_called_once_with(
+                [str(trusted), "hash-object", "--no-filters", str(contained)],
+                cwd=root, capture_output=True, text=True, check=False, shell=False)
+        # Neither a selected-root alias nor an outside Git alias that traverses
+        # the checkout may supply an executable when system Git is absent.
+        local.unlink()
+        local.symlink_to(trusted)
+        outer_git = outer / "git"
+        outer_git.symlink_to(local)
+        selected = outer / "selected-root"
+        selected.symlink_to(root, target_is_directory=True)
+        for selected_root, path_entry in ((selected, root), (root, outer)):
+            with patch.dict(os.environ, {"PATH": str(path_entry)}):
+                shadow = shutil.which("git")
+                if shadow is None or Path(shadow) != path_entry / "git":
+                    raise AssertionError("PATH shadow fixture did not select the intended alias")
+                with patch.dict(globals(), {"SYSTEM_GIT": absent}), \
+                        patch.object(shutil, "which", wraps=shutil.which) as which, \
+                        patch.object(subprocess, "run") as run:
+                    try:
+                        java_lts_blob(selected_root)
+                    except ValueError:
+                        which.assert_not_called()
+                        run.assert_not_called()
+                    else:
+                        raise AssertionError("PATH fallback accepted when system Git was absent")
+        # The supported system Git remains selected even when checkout PATH wins.
+        with patch.dict(os.environ, {"PATH": str(root)}):
+            if canonical_git_executable(root) != SYSTEM_GIT.resolve(strict=True):
+                raise AssertionError("checkout PATH shadow selected instead of system Git")
+    print("  ok  canonical Java LTS provenance rejects invalid executable and external path inputs")
 
 
 def baseline():
@@ -545,30 +627,10 @@ def main():
              1),
          "CI_SCOPE_POLICY")
 
-    scope_escape = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scope classifier resolves outside selected root"
-    case("scope classifier cannot be a symlink outside selected root",
-         lambda root: redirect_scope_classifier(root, directory=False), scope_escape)
-    case("scope classifier ancestor cannot be a symlink outside selected root",
-         lambda root: redirect_scope_classifier(root, directory=True), scope_escape)
-    selected_root_aliases()
-    scope_native = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: unreadable scope classifier"
-    for shape in ("missing-parent", "regular-parent", "/", "/."):
-        case(f"scope classifier rejects invalid native link target {shape}",
-             lambda root, target_shape=shape: redirect_classifier_native_path(root, target_shape),
-             scope_native)
-    for shape in ("missing-parent", "regular-parent"):
-        case(f"scope classifier rejects invalid native ancestor target {shape}",
-             lambda root, target_shape=shape: redirect_classifier_native_path(
-                 root, target_shape, ancestor=True), scope_native)
-    positive_case("scope classifier accepts valid directory/.. internal link",
-                  lambda root: redirect_classifier_native_path(root, "directory-parent"))
-    positive_case("scope classifier accepts valid directory/.. ancestor link",
-                  lambda root: redirect_classifier_native_path(root, "directory-parent", ancestor=True))
-    positive_case("scope classifier accepts fixture without scripts directory",
-                  lambda root: shutil.rmtree(os.path.join(root, "scripts")))
-    case("scope classifier cannot be absent from existing scripts directory",
-         lambda root: os.unlink(os.path.join(root, "scripts", "classify_ci_scope.py")),
-         "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: scripts/classify_ci_scope.py is missing")
+    fixtures = load_repository_path_fixtures()
+    fixtures = fixtures.check_repository_path_fixture_loader(
+        load_repository_path_fixtures, REPOSITORY_PATH_FIXTURES)
+    fixtures.run_repository_path_fixtures(ROOT, run_checker, case, positive_case, FAILURES)
 
     case("Swift Build cannot duplicate the test route",
          lambda root: edit(
@@ -733,6 +795,13 @@ def main():
              os.path.join(root, ".github", "dependency-update-policy.json"),
              '        ".github/workflows/android-cache-seed.yml",\n', ""),
          "RUNNER_POLICY")
+    canonical_java_lts_provenance()
+    canonical_java_lts_input_fixtures()
+    case("Canonical Java LTS resolver exact bytes cannot drift even in comments",
+         lambda root: edit(workflow(root, "java-lts.yml"),
+                           "name: Resolve current Java LTS\n",
+                           "name: Resolve current Java LTS\n# changed bytes\n"),
+         "JAVA_LIFECYCLE: .github/workflows/java-lts.yml: canonical Java LTS resolver drift")
     case("Canonical Java LTS resolver cannot gain token authority",
          lambda root: edit(workflow(root, "java-lts.yml"),
                            "permissions: {}\n", "permissions:\n  contents: read\n"),

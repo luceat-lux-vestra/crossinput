@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from repository_path import RepositoryPathError, repository_path
+
+APP_BUILD_FILE = "android/helper/app/build.gradle.kts"
+HELPER_BUILD_FILE = "android/helper/build.gradle.kts"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$", re.MULTILINE)
 ACTION_PREFIXES = (
@@ -17,6 +23,9 @@ ACTION_PREFIXES = (
     "gradle/actions/dependency-submission",
 )
 DEPENDENCY_GRAPH_CONFIGURATIONS = ".*(Compile|Runtime)Classpath"
+FIXTURE_PR_MERGE_REF = "refs/pull/7/merge"
+FIXTURE_README_PATH = "README.md"
+DEPENDENCY_FIXTURE_SOURCE = "scripts/lib/dependency_submission_fixtures.py"
 
 CONTROL_PATHS = {
     ".github/workflows/android-dependency-submission.yml",
@@ -26,6 +35,9 @@ CONTROL_PATHS = {
     "scripts/trusted-dependency-submission-validation.py",
     "scripts/check-workflow-policy.py",
     "scripts/test-workflow-policy.py",
+    "scripts/lib/repository_path.py",
+    "scripts/lib/repository_path_fixtures.py",
+    DEPENDENCY_FIXTURE_SOURCE,
 }
 
 
@@ -189,7 +201,7 @@ def check_contract(production: str, pr_workflow: str) -> None:
 
 
 def declared_app_coordinates(root: Path) -> set[str]:
-    app = (root / "android/helper/app/build.gradle.kts").read_text(encoding="utf-8")
+    app = repository_path(root, APP_BUILD_FILE).read_text(encoding="utf-8")
     coordinates = set(re.findall(
         r'\b[A-Za-z][A-Za-z0-9_]*\("([^"]+:[^"]+:[^"]+)"\)',
         app,
@@ -199,7 +211,7 @@ def declared_app_coordinates(root: Path) -> set[str]:
 
 
 def build_tool_coordinates(root: Path) -> set[str]:
-    top = (root / "android/helper/build.gradle.kts").read_text(encoding="utf-8")
+    top = repository_path(root, HELPER_BUILD_FILE).read_text(encoding="utf-8")
     kgp = re.findall(
         r'classpath\("org[.]jetbrains[.]kotlin:kotlin-gradle-plugin:([^"]+)"\)',
         top,
@@ -280,37 +292,84 @@ def verify_graph(
     }
 
 
+def load_dependency_submission_fixtures():
+    """Load the adapter's exact local fixture module, never an ambient import."""
+    source = Path(__file__).resolve().parent.parent / DEPENDENCY_FIXTURE_SOURCE
+    spec = importlib.util.spec_from_file_location("dependency_submission_fixtures", source)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load dependency submission fixtures: {source}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.__file__ != str(source):
+        raise ImportError("Dependency submission fixtures did not load from this checkout")
+    return module
+
+
+def check_dependency_root_fixtures(report, sha, root, result, redirected_fixture_entry):
+    """Exercise native root aliases and outside Gradle declaration rejection."""
+    alias = root.parent / "selected-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    require(verify_graph(report, sha, FIXTURE_PR_MERGE_REF, alias) == result,
+            "explicit root alias changed dependency-graph qualification")
+    outside = root.parent / "selected-external"
+    outside.mkdir()
+    for relative in (APP_BUILD_FILE, HELPER_BUILD_FILE, "android/helper"):
+        entry = root / relative
+        target = outside / entry.name
+        with redirected_fixture_entry(entry, target):
+            try:
+                verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
+            except RuntimeError as exc:
+                require("outside selected root" in str(exc), "unexpected external Gradle path rejection")
+            else:
+                raise AssertionError(f"external Gradle path accepted: {relative}")
+
+
 def self_test() -> None:
     import tempfile
 
+    fixtures = load_dependency_submission_fixtures()
+    fixtures.check_fixture_redirect_rollback(require)
+    fixtures.check_fixture_restore_failure(require)
+    fixtures.check_fixture_occupied_restore(require)
+
     sha = "a" * 40
     pull = {"head": {"sha": sha}, "changed_files": 1}
-    assert classify(
-        pull,
-        [[{"filename": "android/helper/app/build.gradle.kts", "status": "modified"}]],
-        sha,
+    require(
+        classify(pull, [[{"filename": APP_BUILD_FILE, "status": "modified"}]], sha),
+        "app Gradle changes must require dependency-submission validation",
     )
-    assert classify(
-        pull,
-        [[{"filename": ".github/workflows/ci.yml", "status": "modified"}]],
-        sha,
+    require(
+        classify(pull, [[{"filename": ".github/workflows/ci.yml", "status": "modified"}]], sha),
+        "CI workflow changes must require dependency-submission validation",
     )
-    assert not classify(
-        pull,
-        [[{"filename": "README.md", "status": "modified"}]],
-        sha,
+    require(
+        classify(pull, [[{"filename": "scripts/lib/repository_path.py", "status": "modified"}]], sha),
+        "repository path helper changes must require dependency-submission validation",
+    )
+    require(
+        classify(pull, [[{"filename": "scripts/lib/repository_path_fixtures.py", "status": "modified"}]], sha),
+        "repository path fixtures must require dependency-submission validation",
+    )
+    require(
+        classify(pull, [[{"filename": DEPENDENCY_FIXTURE_SOURCE, "status": "modified"}]], sha),
+        "dependency submission fixtures must require dependency-submission validation",
+    )
+    require(
+        not classify(pull, [[{"filename": FIXTURE_README_PATH, "status": "modified"}]], sha),
+        "README-only changes must not require dependency-submission validation",
     )
 
     bad_cases = (
         ({"head": {"sha": sha}, "changed_files": 2},
-         [[{"filename": "README.md", "status": "modified"}]], sha),
+         [[{"filename": FIXTURE_README_PATH, "status": "modified"}]], sha),
         (pull, [[{"filename": "../bad", "status": "modified"}]], sha),
         (pull, [[{"filename": "new", "status": "renamed"}]], sha),
         (pull, [[{
             "filename": ".github/workflows/android-dependency-submission.yml",
             "status": "removed",
         }]], sha),
-        (pull, [[{"filename": "README.md", "status": "modified"}]], "b" * 40),
+        (pull, [[{"filename": FIXTURE_README_PATH, "status": "modified"}]], "b" * 40),
     )
     for bad_pull, pages, bad_sha in bad_cases:
         try:
@@ -383,15 +442,15 @@ def self_test() -> None:
             raise AssertionError("unsafe PR dependency adapter contract was accepted")
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp) / "selected"
         (root / "android/helper/app").mkdir(parents=True)
-        (root / "android/helper/build.gradle.kts").write_text(
+        (root / HELPER_BUILD_FILE).write_text(
             'buildscript { dependencies { '
             'classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21") } }\n'
             'plugins { id("com.android.application") version "9.5.0" apply false }\n',
             encoding="utf-8",
         )
-        (root / "android/helper/app/build.gradle.kts").write_text(
+        (root / APP_BUILD_FILE).write_text(
             'dependencies {\n'
             '  testImplementation("junit:junit:4.13.2")\n'
             '  testImplementation("org.mockito:mockito-core:5.24.0")\n'
@@ -403,16 +462,21 @@ def self_test() -> None:
         resolved = {coord: {"relationship": "direct"} for coord in coords}
         graph = {
             "sha": sha,
-            "ref": "refs/pull/7/merge",
+            "ref": FIXTURE_PR_MERGE_REF,
             "manifests": {"android": {"resolved": resolved}},
         }
-        report = root / "report"
+        report = Path(tmp) / "external-report"
         report.mkdir()
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
-        result = verify_graph(report, sha, "refs/pull/7/merge", root)
-        assert result["required_coordinates"] == 3
-        assert result["excluded_build_tools"] == 2
-        assert result["production_evidence"] is False
+        result = verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
+        require(result["required_coordinates"] == 3,
+                "fixture graph must contain three app coordinates")
+        require(result["excluded_build_tools"] == 2,
+                "fixture graph must exclude two build-tool coordinates")
+        require(result["production_evidence"] is False,
+                "fixture graph must never be production evidence")
+
+        check_dependency_root_fixtures(report, sha, root, result, fixtures.redirected_fixture_entry)
 
         graph["manifests"]["android"]["resolved"].update({
             coord: {"relationship": "direct"}
@@ -420,7 +484,7 @@ def self_test() -> None:
         })
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
         try:
-            verify_graph(report, sha, "refs/pull/7/merge", root)
+            verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
         except ValueError:
             pass
         else:
@@ -438,7 +502,7 @@ def self_test() -> None:
         graph["sha"] = "b" * 40
         (report / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
         try:
-            verify_graph(report, sha, "refs/pull/7/merge", root)
+            verify_graph(report, sha, FIXTURE_PR_MERGE_REF, root)
         except ValueError:
             pass
         else:
@@ -489,7 +553,7 @@ def main() -> int:
             ))
         else:
             self_test()
-    except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, RepositoryPathError) as exc:
         print(
             f"::error::Trusted Android dependency-submission PR validation rejected: {exc}",
             file=sys.stderr,
