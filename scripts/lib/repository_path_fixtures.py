@@ -179,6 +179,43 @@ def selected_root_aliases(repo_root, run_checker, failures):
                 print(f"  ok  {name}")
 
 
+def selected_root_nested_alias(repo_root, run_checker, failures):
+    """Absolute links must prefer the explicitly selected nested root spelling."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(os.path.realpath(tmp), "repo")
+        os.makedirs(root)
+        shutil.copytree(os.path.join(repo_root, GITHUB_DIRECTORY), os.path.join(root, GITHUB_DIRECTORY))
+        os.mkdir(os.path.join(root, "scripts"))
+        shutil.copy2(os.path.join(repo_root, "scripts", SCOPE_CLASSIFIER_NAME),
+                     os.path.join(root, "scripts", SCOPE_CLASSIFIER_NAME))
+        external = os.path.join(os.path.realpath(tmp), "external-alias")
+        os.symlink(root, external, target_is_directory=True)
+        selected = os.path.join(root, "selected")
+        os.symlink(external, selected, target_is_directory=True)
+        source = workflow(root, CI_WORKFLOW_NAME)
+        target = os.path.join(root, CONTAINED_CI_WORKFLOW_NAME)
+        os.rename(source, target)
+        os.symlink(os.path.join(selected, CONTAINED_CI_WORKFLOW_NAME), source)
+        if not os.path.samefile(source, target):
+            raise AssertionError("nested root alias fixture must resolve natively")
+        status, output = run_checker(selected)
+        name = "repository reader accepts absolute link through explicitly selected nested root alias"
+        if status != 0:
+            failures.append(f"{name}: expected exit 0, got {status}\n{output}")
+        else:
+            print(f"  ok  {name}")
+
+
+def dangling_optional_file(root, *, external=False):
+    """A confined absent optional entry is allowed; an external target is not."""
+    path = os.path.join(root, GITHUB_DIRECTORY, "labeler.yml")
+    os.unlink(path)
+    target = root + "-external-absent" if external else "missing-labeler.yml"
+    os.symlink(target, path)
+    if os.path.exists(path):
+        raise AssertionError("dangling optional fixture unexpectedly resolves")
+
+
 def selected_root_native_parent(repo_root, run_checker, failures):
     """An explicit root must resolve as the OS sees it, not a lexical decoy."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -236,6 +273,7 @@ def run_repository_path_fixtures(repo_root, run_checker, case, positive_case, fa
     case("scope classifier ancestor cannot be a symlink outside selected root",
          lambda root: redirect_scope_classifier(root, directory=True), scope_escape)
     selected_root_aliases(repo_root, run_checker, failures)
+    selected_root_nested_alias(repo_root, run_checker, failures)
     scope_native = "CI_SCOPE_POLICY: scripts/classify_ci_scope.py: unreadable scope classifier"
     for shape in ("missing-parent", "regular-parent", "/", "/."):
         case(f"scope classifier rejects invalid native link target {shape}",
@@ -287,6 +325,9 @@ def run_repository_path_fixtures(repo_root, run_checker, case, positive_case, fa
              ROOT_BOUNDARY_FINDING)
     positive_case("repository reader accepts valid directory/.. internal target",
                   lambda root: internal_workflow_target(root, "directory-parent"))
+    positive_case("repository reader accepts confined dangling optional symlink", dangling_optional_file)
+    case("repository reader rejects external dangling optional symlink",
+         lambda root: dangling_optional_file(root, external=True), ROOT_BOUNDARY_FINDING)
     for suffix in ("/", "/."):
         positive_case(f"repository reader accepts directory alias {suffix} with optional missing file",
                       lambda root, ending=suffix: internal_repository_directory(root, ending))

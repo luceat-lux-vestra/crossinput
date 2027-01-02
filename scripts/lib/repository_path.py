@@ -23,7 +23,7 @@ def link_parts(target, root_alias, canonical_root, relative):
         return target.parts
     # An absolute internal link can use the explicitly selected spelling or
     # its canonical location, but not a third-party alias outside that root.
-    for prefix in (canonical_root, root_alias):
+    for prefix in sorted((canonical_root, root_alias), key=lambda path: len(path.parts), reverse=True):
         if target.is_relative_to(prefix):
             return target.relative_to(prefix).parts
     raise RepositoryEscapeError(f"{relative}: path resolves outside selected root")
@@ -47,7 +47,12 @@ def verify_native_resolution(original, resolved, links, relative):
     # as regular-file/../valid.yml or valid.yml/ must not become a successful
     # read just because its manually resolved spelling is inside the root.
     for link in links:
-        link.stat()
+        try:
+            link.stat()
+        except FileNotFoundError:
+            # A confined dangling link is an absent entry, not a root escape.
+            # The final native/resolved comparison below still rejects mismatches.
+            continue
     try:
         native = original.stat()
     except FileNotFoundError:

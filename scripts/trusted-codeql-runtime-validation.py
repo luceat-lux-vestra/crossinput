@@ -25,6 +25,7 @@ def load_module(name: str, filename: str):
 
 _verdict = load_module("crossinput_pr_runtime_verdict", "release_codeql_verdict.py")
 _gate = load_module("crossinput_pr_runtime_gate", "release_codeql_gate.py")
+_repository_path = load_module("crossinput_pr_runtime_repository_path", "lib/repository_path.py")
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 JAVA_COMPATIBILITY_MAJOR = "25"
@@ -49,11 +50,11 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def linux_arm64_runner() -> str:
-    path = SCRIPT_DIR.parent / ".github" / "hardening-policy.json"
+def read_linux_arm64_runner(root: Path) -> str:
     try:
+        path = _repository_path.repository_path(root, ".github", "hardening-policy.json")
         policy = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, json.JSONDecodeError, _repository_path.RepositoryPathError) as error:
         raise ValueError(f"cannot read canonical runner policy: {error}") from error
     value = (policy.get("runner_policy") or {}).get("linux_arm64")
     require(
@@ -62,6 +63,10 @@ def linux_arm64_runner() -> str:
         "canonical linux ARM runner is missing or invalid",
     )
     return value
+
+
+def linux_arm64_runner() -> str:
+    return read_linux_arm64_runner(SCRIPT_DIR.parent)
 
 
 def alternate_linux_arm64_runner(label: str) -> str:
@@ -373,7 +378,42 @@ def verify_runtime(directory: Path, source_sha: str) -> dict:
     }
 
 
+def prove_runner_policy_confinement() -> None:
+    """Check real file/link semantics without contacting a provider or running CI."""
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        root = base / "repo"
+        path = root / ".github" / "hardening-policy.json"
+        path.parent.mkdir(parents=True)
+        inside = root / "runner.json"
+        outside = base / "runner.json"
+        good_label = "ubuntu-24.04-arm"
+        inside.write_text(json.dumps({"runner_policy": {"linux_arm64": good_label}}), encoding="utf-8")
+        outside.write_text(json.dumps({"runner_policy": {"linux_arm64": "ubuntu-99.99-arm"}}), encoding="utf-8")
+        path.symlink_to(inside)
+        require(read_linux_arm64_runner(root) == good_label, "confined runner policy rejected")
+        path.unlink()
+        path.symlink_to(outside)
+        try:
+            read_linux_arm64_runner(root)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("external canonical runner policy was accepted")
+        path.unlink()
+        outside.unlink()
+        outside.symlink_to(inside)
+        path.symlink_to(outside)
+        try:
+            read_linux_arm64_runner(root)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("external canonical runner link chain was accepted")
+
+
 def self_test() -> None:
+    prove_runner_policy_confinement()
     sha = "a" * 40
     pull = {"head": {"sha": sha}, "changed_files": 1}
     assert classify(pull, [[{

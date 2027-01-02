@@ -18,23 +18,34 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CHECKER = os.path.join(HERE, "check-workflow-policy.py")
 REPOSITORY_PATH_FIXTURES = os.path.join(HERE, "lib", "repository_path_fixtures.py")
+REPOSITORY_PATH_SOURCE = os.path.join(HERE, "lib", "repository_path.py")
+SYSTEM_GIT = Path("/usr/bin/git")
 
 FAILURES = []
 
 
-def load_repository_path_fixtures():
-    """Load this checkout's exact fixture source, not an ambient package."""
-    spec = importlib.util.spec_from_file_location("repository_path_fixtures", REPOSITORY_PATH_FIXTURES)
+def load_checkout_module(name, source):
+    """Load this checkout's exact source, not an ambient package."""
+    spec = importlib.util.spec_from_file_location(name, source)
     if spec is None or spec.loader is None:
-        raise ImportError(f"Cannot load repository path fixtures: {REPOSITORY_PATH_FIXTURES}")
+        raise ImportError(f"Cannot load checkout module: {source}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_repository_path_fixtures():
+    return load_checkout_module("repository_path_fixtures", REPOSITORY_PATH_FIXTURES)
+
+
+_repository_path = load_checkout_module("provenance_repository_path", REPOSITORY_PATH_SOURCE)
 
 
 def run_checker(root):
@@ -134,19 +145,124 @@ def case(name, mutate, expect_code):
             print(f"  ok  {name} -> {expect_code}")
 
 
+def canonical_git_executable(root):
+    """Require the system Git on the supported macOS/Linux fixture hosts."""
+    candidate = SYSTEM_GIT
+    if not candidate.is_absolute():
+        raise ValueError("System Git executable must be absolute")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise ValueError("Required system Git /usr/bin/git is unavailable") from error
+    root_alias, canonical_root = _repository_path.selected_directory(root)
+    if (candidate.is_relative_to(root_alias) or candidate.is_relative_to(canonical_root)
+            or resolved.is_relative_to(canonical_root)):
+        raise ValueError("System Git executable must be outside selected root")
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise ValueError("System Git must be an executable regular file")
+    return resolved
+
+
+def java_lts_blob(root):
+    executable = canonical_git_executable(root)
+    resolver = _repository_path.repository_path(root, ".github", "workflows", "java-lts.yml")
+    if not resolver.is_file():
+        raise ValueError("Canonical Java LTS resolver must be a regular file")
+    return subprocess.run(
+        [str(executable), "hash-object", "--no-filters", str(resolver)],
+        cwd=root, capture_output=True, text=True, check=False, shell=False)
+
+
 def canonical_java_lts_provenance():
     """The stronger raw-byte pin must preserve the reviewed Git blob identity."""
-    git_executable = shutil.which("git")
-    if git_executable is None:
-        FAILURES.append("Git executable is missing for canonical Java LTS provenance")
+    try:
+        result = java_lts_blob(ROOT)
+    except (OSError, ValueError, _repository_path.RepositoryPathError) as error:
+        FAILURES.append(f"Canonical Java LTS provenance inputs are invalid: {error}")
         return
-    result = subprocess.run(
-        [os.path.abspath(git_executable), "hash-object", "--no-filters", workflow(ROOT, "java-lts.yml")],
-        cwd=ROOT, capture_output=True, text=True, check=False, shell=False)
     if result.returncode != 0 or result.stdout.strip() != "00f2397d37f525d56e73bf16a537f9b6df02af60":
         FAILURES.append("canonical Java LTS resolver is not the reviewed v1 Git blob")
     else:
         print("  ok  canonical Java LTS resolver retains reviewed Git blob provenance")
+
+
+def canonical_java_lts_input_fixtures():
+    """Never select Git from PATH or pass an unconfined workflow path."""
+    with tempfile.TemporaryDirectory() as tmp:
+        outer = Path(tmp).resolve()
+        root = outer / "repo"
+        root.mkdir()
+        trusted = outer / "system-git-fixture"
+        trusted.write_text("inert fixture executable", encoding="utf-8")
+        trusted.chmod(0o700)
+        local = root / "git"
+        local.write_text("inert checkout fixture", encoding="utf-8")
+        local.chmod(0o700)
+        external_alias = outer / "external-git-alias"
+        external_alias.symlink_to(local)
+        internal_alias = root / "internal-git-alias"
+        internal_alias.symlink_to(trusted)
+        non_executable = outer / "non-executable"
+        non_executable.touch(mode=0o600)
+        absent = outer / "absent-system-git"
+        for invalid in (Path("relative/git"), outer, non_executable, local,
+                        external_alias, internal_alias, absent):
+            with patch.dict(globals(), {"SYSTEM_GIT": invalid}), \
+                    patch.object(subprocess, "run") as run:
+                try:
+                    java_lts_blob(root)
+                except (ValueError, OSError):
+                    run.assert_not_called()
+                else:
+                    raise AssertionError("invalid system Git was accepted")
+        path = root / ".github" / "workflows" / "java-lts.yml"
+        path.parent.mkdir(parents=True)
+        external = outer / "java-lts.yml"
+        external.touch()
+        path.symlink_to(external)
+        with patch.dict(globals(), {"SYSTEM_GIT": trusted}), \
+                patch.object(subprocess, "run") as run:
+            try:
+                java_lts_blob(root)
+            except _repository_path.RepositoryEscapeError:
+                run.assert_not_called()
+            else:
+                raise AssertionError("external canonical resolver was accepted")
+        path.unlink()
+        contained = root / "contained-java-lts.yml"
+        contained.touch()
+        path.symlink_to(contained)
+        with patch.dict(globals(), {"SYSTEM_GIT": trusted}), \
+                patch.object(subprocess, "run") as run:
+            java_lts_blob(root)
+            run.assert_called_once_with(
+                [str(trusted), "hash-object", "--no-filters", str(contained)],
+                cwd=root, capture_output=True, text=True, check=False, shell=False)
+        # Neither a selected-root alias nor an outside Git alias that traverses
+        # the checkout may supply an executable when system Git is absent.
+        local.unlink()
+        local.symlink_to(trusted)
+        outer_git = outer / "git"
+        outer_git.symlink_to(local)
+        selected = outer / "selected-root"
+        selected.symlink_to(root, target_is_directory=True)
+        for selected_root, path_entry in ((selected, root), (root, outer)):
+            with patch.dict(globals(), {"SYSTEM_GIT": absent}), \
+                    patch.dict(os.environ, {"PATH": str(path_entry)}), \
+                    patch.object(shutil, "which") as which, \
+                    patch.object(subprocess, "run") as run:
+                try:
+                    java_lts_blob(selected_root)
+                except ValueError:
+                    which.assert_not_called()
+                    run.assert_not_called()
+                else:
+                    raise AssertionError("PATH fallback accepted when system Git was absent")
+        # The supported system Git remains selected even when checkout PATH wins.
+        with patch.dict(os.environ, {"PATH": str(root)}):
+            if canonical_git_executable(root) != SYSTEM_GIT.resolve(strict=True):
+                raise AssertionError("checkout PATH shadow selected instead of system Git")
+    print("  ok  canonical Java LTS provenance rejects invalid executable and external path inputs")
 
 
 def baseline():
@@ -677,6 +793,7 @@ def main():
              '        ".github/workflows/android-cache-seed.yml",\n', ""),
          "RUNNER_POLICY")
     canonical_java_lts_provenance()
+    canonical_java_lts_input_fixtures()
     case("Canonical Java LTS resolver exact bytes cannot drift even in comments",
          lambda root: edit(workflow(root, "java-lts.yml"),
                            "name: Resolve current Java LTS\n",
